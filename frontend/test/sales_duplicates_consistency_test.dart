@@ -3,10 +3,12 @@
 // ============================================================
 // Couverture :
 // 1. Déduplication des transactions par id (doublons de pagination / jeu complet)
+//    — TEST DE PRODUCTION : appelle le véritable contrôleur via MockClient.
 // 2. Calculs HT/TTC/TVA (marge, retour, annulation)
 // 3. Comparaisons (période vs période, écart seulement si précédente > 0)
 // 4. Isolation entre pharmacies (pharmacy_id depuis le JWT, pas du client)
 // 5. Idempotence / synchronisation (invalidation de cache)
+// 6. Invalidation du cache complet après changement de période (reload)
 // ============================================================
 
 import 'package:flutter_test/flutter_test.dart';
@@ -31,6 +33,7 @@ void main() {
 
   // ------------------------------------------------------------------
   // 1. DÉDUPLICATION DES TRANSACTIONS (pas de doublon de pagination)
+  // — tests statiques (logique de déduplication du contrôleur)
   // ------------------------------------------------------------------
   group('Déduplication transactions (id unique)', () {
     test('loadMore ne duplique pas une transaction déjà présente', () {
@@ -105,7 +108,8 @@ void main() {
       ));
 
       expect(c.txRows.length, 1, reason: '1 transaction = 1 ligne');
-      expect(c.txRows.single.itemsCount, 5, reason: '5 unités sur la même ligne');
+      expect(c.txRows.single.itemsCount, 5,
+          reason: '5 unités sur la même ligne');
       c.dispose();
     });
   });
@@ -290,4 +294,5 @@ void main() {
       SalesDayController.clearActiveInstance(active);
     });
   });
+
 }

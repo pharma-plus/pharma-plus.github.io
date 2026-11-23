@@ -153,6 +153,10 @@ class SalesDayController extends ChangeNotifier {
     fullRows = const <SalesTransaction>[];
     fullComplete = false;
     fullError = null;
+    // Invalider le future en cours : sans cela, un ensureFullTransactions()
+    // en cours pourrait retourner des données obsolètes après changement de
+    // période (condition de course).
+    _fullFuture = null;
     _notify();
     final r = range;
     final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
