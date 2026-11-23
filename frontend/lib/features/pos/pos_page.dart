@@ -20,13 +20,17 @@ import '../../core/theme/colors.dart';
 import '../../core/utils/calculations.dart';
 import '../../core/utils/format.dart';
 import '../../core/widgets/barcode_scanner.dart';
-import '../../core/widgets/marble_texture.dart';
 import '../../core/widgets/stock_notification.dart';
-import '../shell/shell_nav.dart';
 import '../dashboard/pos_category_grid.dart';
 import '../sales_day/controllers/sales_day_controller.dart';
 import 'pos_models.dart';
 import 'payment_models.dart';
+import 'therapeutic/therapeutic_page.dart';
+import 'widgets/pos_cart_panel.dart';
+import 'widgets/pos_category_bar.dart';
+import 'widgets/pos_payment_bar.dart';
+import 'widgets/pos_product_card.dart';
+import 'widgets/pos_theme.dart';
 
 /// Parse décimal acceptant la virgule des claviers AZERTY/fr (P1 clavier).
 double _parseAmount(String raw) =>
@@ -65,6 +69,16 @@ class _PosPageState extends State<PosPage> {
   List<Medication> _results = [];
   bool _searching = false;
   bool _checkout = false;
+
+  /// MR-POS-01 : vue tactile (maquette 1) par défaut. La vue classique
+  /// (tableau historique) reste accessible depuis l'en-tête : aucune
+  /// fonctionnalité existante n'est supprimée.
+  bool _classicView = false;
+
+  /// Maquette 3 affichée en remplacement du corps de la caisse ; la
+  /// validation revient immédiatement au panier existant (aucun empilement
+  /// de routes, aucun état financier dupliqué).
+  bool _therapeuticOpen = false;
   Timer? _searchDebounce;
   int _emptyReloads = 0;
   // ── État hors-ligne du catalogue (fraîcheur des données affichées) ──
@@ -903,10 +917,23 @@ class _PosPageState extends State<PosPage> {
       }
       pay = PaymentResult.cash(
           amount: _cart.total, received: _received, change: _change);
-    } else if (_paymentMode == 'visa') {
+    } else if (_paymentMode == 'card' || _paymentMode == 'visa') {
+      // Bouton « Carte » du bandeau tactile : Visa par défaut (le mode
+      // « Mastercard » reste disponible dans la vue tableau classique).
       pay = PaymentResult.card(amount: _cart.total, cardType: 'visa');
-    } else {
+    } else if (_paymentMode == 'mastercard') {
       pay = PaymentResult.card(amount: _cart.total, cardType: 'mastercard');
+    } else {
+      // Crédit / tiers payant : aucun encaissement immédiat. Le client est
+      // obligatoire pour tracer le solde dû ; le serveur enregistre une vente
+      // `saleType:'credit'` avec un paiement 'credit' (montant = total TTC).
+      if (_customerId == null) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                'Sélectionnez un client avant d’enregistrer une vente à crédit.')));
+        return;
+      }
+      pay = PaymentResult.credit(amount: _cart.total);
     }
     await _checkoutFlow(pay);
   }
@@ -1112,7 +1139,8 @@ class _PosPageState extends State<PosPage> {
           '${DateTime.now().millisecondsSinceEpoch}-${math.Random().nextInt(0x7fffffff)}';
       final saleBody = <String, dynamic>{
         'branchId': _branchId,
-        'saleType': 'pos',
+        // Vente à crédit : aucun encaissement, solde dû tracé côté serveur.
+        'saleType': pay.method == 'credit' ? 'credit' : 'pos',
         'clientSaleId': clientSaleId,
         'items': _cart.lines.map((l) => l.toPayload()).toList(),
         if (_cart.globalDiscountPercent > 0)
@@ -1152,7 +1180,9 @@ class _PosPageState extends State<PosPage> {
         if (mounted) {
           final msg = (pay.method == 'card'
                   ? '${S.t('saleSuccess', auth.locale)} · Carte ${pay.cardType ?? ''}'
-                  : change > 0
+                  : pay.method == 'credit'
+                      ? '${S.t('saleSuccess', auth.locale)} · Crédit (solde dû)'
+                      : change > 0
                       ? '${S.t('saleSuccess', auth.locale)} · Monnaie : ${Fmt.money(change)} MAD'
                       : S.t('saleSuccess', auth.locale)) +
               (saleNumber.isNotEmpty ? ' · $saleNumber' : '');
@@ -1519,193 +1549,988 @@ class _PosPageState extends State<PosPage> {
   Widget _buildPosScaffold(String locale) {
     return Scaffold(
       backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        leading: const ShellBackButton(),
-        title: Text(S.t('pos', locale)),
-        actions: [
-          IconButton(
-            tooltip:
-                'Raccourcis clavier (F2 recherche · F4 client · F9 encaisser · Échap annuler)',
-            icon: const Icon(Icons.keyboard_alt_outlined,
-                color: Colors.white70, size: 20),
-            onPressed: _showKeyboardHelp,
-          ),
-          IconButton(
-            tooltip: 'Caisse',
-            icon: const Icon(Icons.point_of_sale_rounded,
-                color: Color(0xFFE9C873)),
-            onPressed: _branchId == null ? null : _showCaisseDialog,
-          ),
-          if (_branches.isNotEmpty)
-            DropdownButton<String>(
-              value: _branchId,
-              hint: Text(S.t('branch', locale)),
-              underline: const SizedBox.shrink(),
-              items: _branches
-                  .map((b) => DropdownMenuItem(
-                      value: '${b['id']}',
-                      child: Text('${b['name'] ?? b['code']}')))
-                  .toList(),
-              onChanged: (v) => setState(() => _branchId = v),
-            ),
-        ],
-      ),
       body: Stack(
         children: [
-          // Fond ADAPTIF : marbre (thème principal) en clair,
-          // image pharmacie (scene) en sombre - la texture graphite est
-          // remplacee par l'image pharmacie dans la partie sombre.
           Positioned.fill(
-            child: Theme.of(context).brightness == Brightness.dark
-                ? Image.asset(
-                    'assets/images/background.webp',
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) =>
-                        const ColoredBox(color: Color(0xFF12171B)),
-                  )
-                : const MarbleBackground(dark: false),
+            child: Container(
+              decoration: const BoxDecoration(gradient: PosPalette.pageGradient),
+            ),
           ),
           Positioned.fill(
             child: GestureDetector(
               onTap: () => FocusScope.of(context).unfocus(),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final isWide = constraints.maxWidth > 768;
-                  // ── PC/Mac : deux colonnes, boutons fixés en bas de la colonne droite ──
-                  if (isWide) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // ── GAUCHE : scrollable ──
-                          Expanded(
-                            flex: 5,
-                            child: SingleChildScrollView(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  _buildSearchRow(locale),
-                                  const SizedBox(height: 8),
-                                  _buildCategoriesGrid(locale,
-                                      aspectRatio: 3.5),
-                                  const SizedBox(height: 10),
-                                  _buildResultsTable(locale),
-                                ],
-                              ),
+              child: SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildPosHeader(locale),
+                    Expanded(
+                      child: _therapeuticOpen
+                          ? TherapeuticPage(
+                              embedded: true,
+                              onValidate: _onTherapeuticValidated,
+                              onCancel: () =>
+                                  setState(() => _therapeuticOpen = false),
+                            )
+                          : LayoutBuilder(
+                              builder: (context, c) {
+                                final wide = c.maxWidth >= 900;
+                                return _classicView
+                                    ? _buildClassicBody(locale, wide: wide)
+                                    : _buildTactileBody(locale, wide: wide);
+                              },
                             ),
-                          ),
-                          const SizedBox(width: 14),
-                          // ── DROITE : scroll + boutons fixes en bas ──
-                          Expanded(
-                            flex: 2,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(
-                                  child: SingleChildScrollView(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        _buildHeldSales(locale),
-                                        _buildClientRow(locale),
-                                        const SizedBox(height: 8),
-                                        _buildDiscountRow(locale),
-                                        const SizedBox(height: 8),
-                                        _buildTotals(locale),
-                                        const SizedBox(height: 10),
-                                        _buildPaymentMode(locale),
-                                        const SizedBox(height: 8),
-                                        if (_paymentMode == 'cash' &&
-                                            !_cart.isEmpty)
-                                          _buildCashReceived(locale),
-                                        if (_paymentMode == 'cash' &&
-                                            !_cart.isEmpty)
-                                          const SizedBox(height: 12),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                // ── Boutons fixes en bas de la colonne droite ──
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.pharmaSurface
-                                        .withValues(alpha: 0.92),
-                                    border: Border(
-                                      top: BorderSide(
-                                          color: AppColors.goldBorder
-                                              .withValues(alpha: 0.3)),
-                                    ),
-                                  ),
-                                  child: _buildActions(locale),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  }
-                  // ── Mobile/Tablet : scroll + boutons fixes en bas ──
-                  return Column(
-                    children: [
-                      Expanded(
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              _buildSearchRow(locale),
-                              const SizedBox(height: 8),
-                              _buildCategoriesGrid(locale),
-                              const SizedBox(height: 10),
-                              _buildResultsTable(locale),
-                              const SizedBox(height: 10),
-                              _buildHeldSales(locale),
-                              _buildClientRow(locale),
-                              const SizedBox(height: 8),
-                              _buildDiscountRow(locale),
-                              const SizedBox(height: 8),
-                              _buildTotals(locale),
-                              const SizedBox(height: 10),
-                              _buildPaymentMode(locale),
-                              const SizedBox(height: 8),
-                              if (_paymentMode == 'cash' && !_cart.isEmpty)
-                                _buildCashReceived(locale),
-                              if (_paymentMode == 'cash' && !_cart.isEmpty)
-                                const SizedBox(height: 12),
-                            ],
-                          ),
-                        ),
-                      ),
-                      // ── Boutons fixes en bas ──
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color:
-                              AppColors.pharmaSurface.withValues(alpha: 0.92),
-                          border: Border(
-                            top: BorderSide(
-                                color: AppColors.goldBorder
-                                    .withValues(alpha: 0.3)),
-                          ),
-                        ),
-                        child: _buildActions(locale),
-                      ),
-                    ],
-                  );
-                },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  // ──────────────── MR-POS-01 : CAISSE TACTILE (maquette 1) ────────────────
+
+  Widget _buildPosHeader(String locale) {
+    return LayoutBuilder(
+      builder: (context, c) {
+        final wide = c.maxWidth >= 900;
+        final brand = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: wide ? 42 : 38,
+              height: wide ? 42 : 38,
+              decoration: BoxDecoration(
+                gradient: PosPalette.goldGradient,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: const Icon(Icons.local_pharmacy_rounded,
+                  color: PosPalette.panel, size: 22),
+            ),
+            const SizedBox(width: 9),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('PHARMA+',
+                    style: TextStyle(
+                        color: PosPalette.goldLight,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        height: 1.05)),
+                Text(
+                  '${S.t('pos', locale)} · ${_branchName()}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: PosPalette.muted, fontSize: 10.5),
+                ),
+              ],
+            ),
+          ],
+        );
+        final iconActions = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _headerIcon(
+              key: const ValueKey('pos-help'),
+              icon: Icons.keyboard_alt_outlined,
+              tooltip:
+                  'Raccourcis (F2 recherche · F4 client · F9 encaisser · Échap)',
+              onTap: _showKeyboardHelp,
+            ),
+            _headerIcon(
+              key: const ValueKey('pos-caisse-session'),
+              icon: Icons.point_of_sale_rounded,
+              tooltip: 'Caisse',
+              color: PosPalette.gold,
+              onTap: _branchId == null ? null : _showCaisseDialog,
+            ),
+            _headerIcon(
+              key: const ValueKey('pos-toggle-view'),
+              icon: _classicView
+                  ? Icons.grid_view_rounded
+                  : Icons.table_rows_rounded,
+              tooltip:
+                  _classicView ? 'Vue tactile (maquette)' : 'Vue tableau classique',
+              onTap: () => setState(() => _classicView = !_classicView),
+            ),
+            if (_heldSales.isNotEmpty)
+              _headerIcon(
+                key: const ValueKey('pos-held-sales'),
+                icon: Icons.pause_circle_outline_rounded,
+                tooltip: 'Ventes suspendues (${_heldSales.length})',
+                color: PosPalette.orange,
+                onTap: () => _showHeldSalesDialog(locale),
+              ),
+          ],
+        );
+        final clock = Text(
+          Fmt.time(DateTime.now()),
+          style: const TextStyle(
+              color: PosPalette.muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w800),
+        );
+        final user = AuthStore.instance.user;
+        final userName = user == null
+            ? ''
+            : '${user.firstName} ${user.lastName}'.trim();
+        final userChip = userName.isEmpty
+            ? const SizedBox.shrink()
+            : ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 150),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircleAvatar(
+                      radius: 14,
+                      backgroundColor: PosPalette.surfaceAlt,
+                      child: Icon(Icons.person_rounded,
+                          size: 17, color: PosPalette.goldLight),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        userName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: PosPalette.text,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+
+        if (wide) {
+          final veryWide = c.maxWidth >= 1200;
+          return Container(
+            height: 68,
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+            decoration: BoxDecoration(
+              gradient: PosPalette.headerGradient,
+              border: Border(
+                bottom: BorderSide(color: PosPalette.borderGold, width: 1.2),
+              ),
+            ),
+            child: Row(
+              children: [
+                Flexible(
+                  flex: 2,
+                  child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: brand),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 6,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: _headerSearch(locale),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _headerIcon(
+                  key: const ValueKey('pos-scan'),
+                  icon: Icons.qr_code_scanner_rounded,
+                  tooltip: 'Scanner un produit',
+                  color: PosPalette.goldLight,
+                  onTap: _scan,
+                ),
+                _headerIcon(
+                  key: const ValueKey('pos-scan-continuous'),
+                  icon: Icons.all_inclusive_rounded,
+                  tooltip: 'Scan continu',
+                  onTap: _scanContinuous,
+                ),
+                const SizedBox(width: 4),
+                _branchMenu(),
+                if (veryWide) ...[
+                  const SizedBox(width: 8),
+                  Flexible(flex: 2, child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: userChip)),
+                  const SizedBox(width: 8),
+                  clock,
+                ],
+                const SizedBox(width: 8),
+                iconActions,
+              ],
+            ),
+          );
+        }
+        return Container(
+          padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+          decoration: BoxDecoration(
+            gradient: PosPalette.headerGradient,
+            border: Border(
+              bottom: BorderSide(color: PosPalette.borderGold, width: 1.2),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: brand)),
+                  const SizedBox(width: 4),
+                  clock,
+                  const SizedBox(width: 4),
+                  iconActions,
+                ],
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(child: _headerSearch(locale)),
+                  const SizedBox(width: 4),
+                  _headerIcon(
+                    key: const ValueKey('pos-scan'),
+                    icon: Icons.qr_code_scanner_rounded,
+                    tooltip: 'Scanner un produit',
+                    color: PosPalette.goldLight,
+                    onTap: _scan,
+                  ),
+                  _headerIcon(
+                    key: const ValueKey('pos-scan-continuous'),
+                    icon: Icons.all_inclusive_rounded,
+                    tooltip: 'Scan continu',
+                    onTap: _scanContinuous,
+                  ),
+                  _branchMenu(),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _headerIcon({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onTap,
+    Color? color,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            width: 44,
+            height: 44,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: PosPalette.surface.withValues(alpha: 0.7),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: PosPalette.border),
+            ),
+            child: Icon(icon,
+                size: 19, color: color ?? PosPalette.muted),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _branchMenu() {
+    return PopupMenuButton<String?>(
+      key: const ValueKey('pos-branch-menu'),
+      tooltip: _branchName(),
+      color: PosPalette.panel2,
+      icon: const Icon(Icons.storefront_rounded,
+          color: PosPalette.goldLight, size: 20),
+      constraints: const BoxConstraints(minWidth: 180, maxWidth: 280),
+      itemBuilder: (context) => [
+        const PopupMenuItem<String?>(
+          value: null,
+          child: Text('Choisir une succursale',
+              style: TextStyle(color: PosPalette.muted, fontSize: 12)),
+        ),
+        ..._branches.map(
+          (b) => PopupMenuItem<String?>(
+            value: '${b['id']}',
+            child: Text(
+              '${b['name'] ?? b['code'] ?? b['id']}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  color: PosPalette.text, fontSize: 12),
+            ),
+          ),
+        ),
+      ],
+      onSelected: (v) => setState(() => _branchId = v),
+    );
+  }
+
+  Widget _headerSearch(String locale) {
+    return TextField(
+      controller: _search,
+      focusNode: _searchFocus,
+      autofocus: true,
+      onChanged: _onSearchChanged,
+      onSubmitted: _onSearchSubmitted,
+      style: const TextStyle(color: PosPalette.text, fontSize: 13),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: S.t('search', locale),
+        hintStyle: TextStyle(
+            color: PosPalette.mutedSoft.withValues(alpha: 0.85), fontSize: 12),
+        prefixIcon: const Icon(Icons.search_rounded,
+            size: 19, color: PosPalette.gold),
+        suffixIcon: _searching
+            ? const Padding(
+                padding: EdgeInsets.all(11),
+                child: SizedBox(
+                  width: 15,
+                  height: 15,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: PosPalette.gold),
+                ),
+              )
+            : null,
+        filled: true,
+        fillColor: PosPalette.background.withValues(alpha: 0.55),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: PosPalette.border)),
+        enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: PosPalette.border)),
+        focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(10),
+            borderSide: const BorderSide(color: PosPalette.gold, width: 1.4)),
+      ),
+    );
+  }
+
+  Widget _offlineBanner(String locale) {
+    if (!_offlineMode) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0x26FF9800),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.orangeAccent),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off, size: 15, color: Colors.orangeAccent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _catalogSyncedAt != null
+                  ? '${S.t('offline', locale)} — données du '
+                      '${_catalogSyncedAt!.hour.toString().padLeft(2, '0')}:'
+                      '${_catalogSyncedAt!.minute.toString().padLeft(2, '0')} '
+                      '(prix/stock non garantis à jour)'
+                  : '${S.t('offline', locale)} — cache local '
+                      '(prix/stock non garantis à jour)',
+              style: const TextStyle(fontSize: 11, color: Colors.orangeAccent),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTactileBody(String locale, {required bool wide}) {
+    if (wide) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              flex: 5,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _offlineBanner(locale),
+                  SizedBox(height: 84, child: _categoryBar()),
+                  const SizedBox(height: 10),
+                  Expanded(child: _buildProductGrid()),
+                ],
+              ),
+            ),
+            const SizedBox(width: 14),
+            SizedBox(
+              width: 420,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _cartPanel(locale)),
+                  const SizedBox(height: 8),
+                  _paymentBar(),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _offlineBanner(locale),
+        SizedBox(height: 78, child: _categoryBar(compact: true)),
+        const SizedBox(height: 8),
+        Expanded(flex: 4, child: _buildProductGrid()),
+        const SizedBox(height: 8),
+        Expanded(flex: 5, child: _cartPanel(locale, compact: true)),
+        const SizedBox(height: 6),
+        _paymentBar(compact: true),
+      ],
+    );
+  }
+
+  Widget _categoryBar({bool compact = false}) {
+    final cats = <PosCategory>[
+      PosCategory(
+          label: 'Tous',
+          icon: Icons.shopping_cart_rounded,
+          value: null),
+      for (final f in _facetForms)
+        PosCategory(
+          label: '${f['label'] ?? f['value']}',
+          value: '${f['value']}',
+          icon: posCategoryIcon('${f['value']}'),
+          count: (f['total'] as num?)?.toInt(),
+        ),
+      const PosCategory(
+        label: 'Autre',
+        icon: Icons.grid_view_rounded,
+        isOther: true,
+        keyName: 'pos-category-autre',
+      ),
+    ];
+    return PosCategoryBar(
+      categories: cats,
+      activeValue: _activeForm,
+      compact: compact,
+      onSelected: (cat) {
+        if (cat.isOther) {
+          _openTherapeutic();
+          return;
+        }
+        setState(() {
+          _activeForm = cat.value;
+          _activePathologie = null;
+        });
+        _search.clear();
+        _searchMedications('');
+      },
+    );
+  }
+
+  Widget _buildProductGrid() {
+    if (_searching && _results.isEmpty) {
+      return const Center(
+          child: CircularProgressIndicator(
+              strokeWidth: 2.5, color: PosPalette.gold));
+    }
+    if (_results.isEmpty) {
+      return Container(
+        decoration: PosPalette.panelDecoration(radius: 14),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.inventory_2_outlined,
+                    size: 36,
+                    color: PosPalette.mutedSoft.withValues(alpha: 0.8)),
+                const SizedBox(height: 8),
+                const Text('Aucun produit affiché',
+                    style: TextStyle(
+                        color: PosPalette.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                const Text(
+                  'Recherchez, scannez ou choisissez « Autre » pour une '
+                  'recherche thérapeutique.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: PosPalette.muted, fontSize: 11, height: 1.5),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, c) {
+        final minTile = c.maxWidth >= 700 ? 164.0 : 132.0;
+        final cross = (c.maxWidth / minTile).floor().clamp(2, 6);
+        return GridView.builder(
+          key: const ValueKey('pos-product-grid'),
+          padding: const EdgeInsets.all(2),
+          itemCount: _results.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cross,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+            childAspectRatio: 0.92,
+          ),
+          itemBuilder: (context, i) {
+            final m = _results[i];
+            final meta = [
+              if ((m.laboratoryName ?? '').isNotEmpty) m.laboratoryName!,
+              if ((m.dosage ?? '').isNotEmpty) m.dosage!,
+              if ((m.form ?? '').isNotEmpty) m.form!,
+            ].join(' · ');
+            return PosProductCard(
+              id: m.id,
+              name: m.name,
+              subtitle: meta,
+              price: m.priceSale,
+              stock: _stock[m.id],
+              photoUrl: m.photoUrl,
+              onAdd: () => _checkStockAndAdd(m),
+              onInfo: () => _showQuickInfo(m),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _cartPanel(String locale, {bool compact = false}) {
+    return ValueListenableBuilder<double>(
+      valueListenable: _receivedVN,
+      builder: (context, _, __) {
+        return PosCartPanel(
+          key: const ValueKey('pos-cart-panel'),
+          lines: _cart.lines,
+          totals: _totals,
+          itemCount: _cart.itemCount,
+          isPercentDiscount: _discountIsPercent,
+          discountInput: _discountIsPercent
+              ? _cart.globalDiscountPercent
+              : _cart.globalDiscountFixed,
+          customerName: _customerName(),
+          isCash: _paymentMode == 'cash',
+          received: _received,
+          due: _due,
+          change: _change,
+          checkout: _checkout,
+          onClear: _confirmClearCart,
+          onDiscountPercent: () => _showDiscountDialog(locale, true),
+          onDiscountAmount: () => _showDiscountDialog(locale, false),
+          onCustomer: _showCustomerPicker,
+          onHold: _holdCurrentCart,
+          onInfo: () {
+            if (_cart.isEmpty) return;
+            _showQuickInfo(_cart.lines.first.medication);
+          },
+          onMinus: (line) {
+            setState(() {
+              if (line.quantity > 1) {
+                line.quantity -= 1;
+              } else {
+                _cart.removeLine(line.medication.id);
+              }
+            });
+          },
+          onPlus: (line) {
+            final stock = _stock[line.medication.id];
+            if (stock != null && line.quantity + 1 > stock) {
+              _showStockNotification(
+                'stock_insuffisant',
+                'Stock insuffisant',
+                'Quantité demandée supérieure au stock disponible.\n'
+                    'Demandée : ${(line.quantity + 1).round()} · Disponible : ${stock.round()}',
+              );
+              return;
+            }
+            setState(() => line.quantity += 1);
+          },
+          onRemove: (line) =>
+              setState(() => _cart.removeLine(line.medication.id)),
+        );
+      },
+    );
+  }
+
+  Widget _paymentBar({bool compact = false}) {
+    return ValueListenableBuilder<double>(
+      valueListenable: _receivedVN,
+      builder: (context, _, __) {
+        return PosPaymentBar(
+          total: _totals.total,
+          paymentMode: _paymentMode,
+          received: _received,
+          due: _due,
+          change: _change,
+          cashSufficient: _cashSufficient,
+          onMode: _selectPaymentMode,
+          onChequeUnavailable: () {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text(
+                    'Chèque non pris en charge : ce moyen de paiement n’est '
+                    'pas autorisé par le système.')));
+          },
+          onKey: _keypadDigit,
+          onBackspace: _keypadBackspace,
+          onClear: _keypadClear,
+          onReceivedTap: () => _showReceivedDialog(S.t('pos', context
+              .read<AuthStore>()
+              .locale)),
+          onCheckout: _confirmPayment,
+          onDisabledCheckout: _explainDisabledCheckout,
+          canCheckout: !_cart.isEmpty &&
+              (_paymentMode != 'cash' || _cashSufficient),
+          checkout: _checkout,
+          compact: compact,
+        );
+      },
+    );
+  }
+
+  String? _customerName() {
+    if (_customerId == null) return null;
+    final c = _customers
+        .where((e) => '${e['id']}' == _customerId)
+        .firstOrNull;
+    if (c == null) return 'Client sélectionné';
+    return '${c['first_name'] ?? ''} ${c['last_name'] ?? ''}'.trim();
+  }
+
+  void _selectPaymentMode(String mode) {
+    setState(() {
+      _paymentMode = mode;
+      if (mode != 'cash') {
+        _received = 0;
+        _receivedCtrl.clear();
+      }
+    });
+    _receivedVN.value = _received;
+  }
+
+  void _keypadDigit(String digit) {
+    final old = _receivedCtrl.text;
+    final next = old.isEmpty ? digit : '$old$digit';
+    _receivedCtrl.text = next;
+    _receivedCtrl.selection = TextSelection.collapsed(offset: next.length);
+    _setReceived(next);
+  }
+
+  void _keypadBackspace() {
+    final old = _receivedCtrl.text;
+    if (old.isEmpty) return;
+    final next = old.substring(0, old.length - 1);
+    _receivedCtrl.text = next;
+    _receivedCtrl.selection = TextSelection.collapsed(offset: next.length);
+    _setReceived(next);
+  }
+
+  void _keypadClear() {
+    _receivedCtrl.clear();
+    _setReceived('');
+  }
+
+  void _explainDisabledCheckout() {
+    final reason = _cart.isEmpty
+        ? 'Ajoutez au moins un produit au panier.'
+        : _checkout
+            ? 'Enregistrement en cours…'
+            : _paymentMode == 'cash' && !_cashSufficient
+                ? 'Montant reçu insuffisant — reste ${Fmt.money(_due)} à payer.'
+                : 'Paiement impossible pour le moment.';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
+  }
+
+  void _confirmClearCart() {
+    if (_cart.isEmpty) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Vider le panier ?'),
+        content: const Text('Tous les produits seront supprimés.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Annuler')),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              setState(() {
+                _cart.clear();
+                _received = 0;
+                _receivedCtrl.clear();
+                _discountCtrl.clear();
+              });
+              _receivedVN.value = 0;
+            },
+            child: const Text('Vider', style: TextStyle(color: AppColors.danger)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _holdCurrentCart() async {
+    if (_cart.isEmpty) return;
+    await _holdCart();
+    if (!mounted) return;
+    setState(() {
+      _cart.clear();
+      _received = 0;
+      _receivedCtrl.clear();
+      _discountCtrl.clear();
+      _discountIsPercent = true;
+    });
+    _receivedVN.value = 0;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Vente suspendue — reprenez-la ici.')),
+    );
+  }
+
+  void _showDiscountDialog(String locale, bool percent) {
+    setState(() {
+      _discountIsPercent = percent;
+      if (percent) {
+        _cart.globalDiscountFixed = 0;
+      } else {
+        _cart.globalDiscountPercent = 0;
+      }
+    });
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.panel,
+        title: const Text('Remise',
+            style: TextStyle(color: PosPalette.text, fontSize: 16)),
+        content: SizedBox(
+          width: 380,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildDiscountRow(locale),
+              const SizedBox(height: 8),
+              const Text(
+                'La remise s’applique au TTC ; la TVA est recalculée après '
+                'remise, au taux de chaque produit.',
+                style: TextStyle(
+                    color: PosPalette.muted, fontSize: 10.5, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Terminé')),
+        ],
+      ),
+    );
+  }
+
+  void _showReceivedDialog(String locale) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.panel,
+        title: const Text('Montant reçu',
+            style: TextStyle(color: PosPalette.text, fontSize: 16)),
+        content: SizedBox(width: 380, child: _buildCashReceived(locale)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Terminé')),
+        ],
+      ),
+    );
+  }
+
+  void _showHeldSalesDialog(String locale) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: PosPalette.panel,
+        title: const Text('Ventes suspendues',
+            style: TextStyle(color: PosPalette.text, fontSize: 16)),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(child: _buildHeldSales(locale)),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Fermer')),
+        ],
+      ),
+    );
+  }
+
+  /// Bouton « Autre » (maquette 3) : ouvre l'assistant thérapeutique puis
+  /// ajoute la sélection au panier EXISTANT, produit par produit, en passant
+  /// par le même contrôle de stock que la caisse. Aucun total n'est modifié
+  /// par la page thérapeutique.
+  void _openTherapeutic() {
+    setState(() => _therapeuticOpen = true);
+  }
+
+  /// Validation de la maquette 3 : retour à la caisse et ajout des produits
+  /// au panier EXISTANT, un par un, avec le même contrôle de stock que la
+  /// caisse. Aucun total n'est recalculé ici (Cart reste la source unique).
+  Future<void> _onTherapeuticValidated(List<Medication> picked) async {
+    if (!mounted) return;
+    setState(() => _therapeuticOpen = false);
+    if (picked.isEmpty) return;
+    var added = 0;
+    for (final med in picked) {
+      if (!mounted) break;
+      if (await _checkStockAndAdd(med)) added++;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          added == 0
+              ? 'Aucun produit ajouté (stock indisponible).'
+              : '$added produit(s) ajouté(s) au panier existant.',
+        ),
+      ),
+    );
+  }
+
+  /// Ancienne interface (tableau), conservée intégralement et accessible
+  /// via le bouton « Vue tableau classique » de l'en-tête.
+  Widget _buildClassicBody(String locale, {required bool wide}) {
+    if (wide) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 5,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildSearchRow(locale),
+                    const SizedBox(height: 8),
+                    _buildCategoriesGrid(locale, aspectRatio: 3.5),
+                    const SizedBox(height: 10),
+                    _buildResultsTable(locale),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              flex: 2,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildHeldSales(locale),
+                          _buildClientRow(locale),
+                          const SizedBox(height: 8),
+                          _buildDiscountRow(locale),
+                          const SizedBox(height: 8),
+                          _buildTotals(locale),
+                          const SizedBox(height: 10),
+                          _buildPaymentMode(locale),
+                          const SizedBox(height: 8),
+                          if (_paymentMode == 'cash' && !_cart.isEmpty)
+                            _buildCashReceived(locale),
+                          if (_paymentMode == 'cash' && !_cart.isEmpty)
+                            const SizedBox(height: 12),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: AppColors.pharmaSurface.withValues(alpha: 0.92),
+                      border: Border(
+                        top: BorderSide(
+                            color:
+                                AppColors.goldBorder.withValues(alpha: 0.3)),
+                      ),
+                    ),
+                    child: _buildActions(locale),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return Column(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildSearchRow(locale),
+                const SizedBox(height: 8),
+                _buildCategoriesGrid(locale),
+                const SizedBox(height: 10),
+                _buildResultsTable(locale),
+                const SizedBox(height: 10),
+                _buildHeldSales(locale),
+                _buildClientRow(locale),
+                const SizedBox(height: 8),
+                _buildDiscountRow(locale),
+                const SizedBox(height: 8),
+                _buildTotals(locale),
+                const SizedBox(height: 10),
+                _buildPaymentMode(locale),
+                const SizedBox(height: 8),
+                if (_paymentMode == 'cash' && !_cart.isEmpty)
+                  _buildCashReceived(locale),
+                if (_paymentMode == 'cash' && !_cart.isEmpty)
+                  const SizedBox(height: 12),
+              ],
+            ),
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppColors.pharmaSurface.withValues(alpha: 0.92),
+            border: Border(
+              top: BorderSide(color: AppColors.goldBorder.withValues(alpha: 0.3)),
+            ),
+          ),
+          child: _buildActions(locale),
+        ),
+      ],
     );
   }
 
