@@ -80,11 +80,11 @@ Les logs `ApiClient` affichent l'URL par défaut Production, mais tous les tests
 | Dépôt | `https://github.com/pharma-plus/pharma-plus.github.io.git` |
 | Branche locale | `fix/si-session-2` |
 | HEAD local | `f47c080740066b2d02c1c4d9c244e4dd8de9e70f` |
-| Branche distante `fix/si-session-2` | absente (`git ls-remote` : aucune ligne) |
-| `origin/main` | `17ec9e8d2dabd8796d7094f442d92c7ed4a35969` |
-| `origin/phase5-validation` | `1f7b344f3f49accfe40942980d0e1ce1e7baa4fe` |
+| Branche distante `fix/si-session-2` | **présente**, SHA `4349453c34cd43b0e30ac1bb021f23d67207d2d0` |
+| `origin/main` | `17ec9e8d2dabd8796d7094f442d92c7ed4a35969` (inchangé) |
+| `origin/phase5-validation` | `1f7b344f3f49accfe40942980d0e1ce1e7baa4fe` (inchangé) |
 
-Travail local uniquement. Aucun push, merge vers main, déploiement, force push ni publication. Le commit SI n'est pas visible sur GitHub.
+Publication réalisée sur autorisation explicite de l'utilisateur : `git push -u origin fix/si-session-2` → `[new branch] fix/si-session-2 -> fix/si-session-2`. Aucun merge vers `main`, aucun force push, aucun déploiement, aucune écriture Supabase. GitHub confirme le SHA distant identique au HEAD local.
 
 ## G. Tableau final des exigences
 
@@ -113,4 +113,4 @@ Ce qui est clôturé : dix sections fonctionnelles, calculs, pagination, alertes
 Points exacts de reprise :
 1. Déployer `pharma-api` sur STAGING `fsonhwzqkxbpltbwkgvz` (autorisation distincte), créer deux pharmacies/comptes synthétiques A/B, exécuter les 9 scénarios d'isolation et les 9 tests ignorés.
 2. Ouvrir l'app dans un vrai navigateur, rubrique Rapports, cliquer sur **Imprimer** puis **Télécharger PDF**, vérifier visuellement la fenêtre native et comparer les deux documents au rapport affiché.
-3. Sur autorisation explicite : créer la branche distante `fix/si-session-2` et publier le commit, sans merge ni déploiement.
+3. Publication GitHub : **effectuée** (`origin/fix/si-session-2` = `4349453…`). Aucune pull request, merge vers `main` ni déploiement n'a été créé.

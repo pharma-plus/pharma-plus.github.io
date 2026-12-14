@@ -412,7 +412,7 @@ Worktree dédié : `pharma-maroc-gold-si-validation`, branche `fix/si-session-2`
 | RM-SI-26 | Deux actions distinctes Imprimer / Télécharger PDF | CONFORME ET VÉRIFIÉ | `SalesExportService.printReport` (Printing.layoutPdf) + `exportPdf` conservé ; `ReportExport.buildReportPdfBytes` avec identité pharmacie ; test `rm_si_session2_test.dart` |
 | RM-SI-27 | Responsive et captures après actions d'impression | CONFORME ET VÉRIFIÉ | 4 captures `captures_si_session2/`, SHA consignés |
 | RM-SI-28 | Suite complète / analyse / build après clôture complémentaire | CONFORME ET VÉRIFIÉ | 412 PASS / 9 skip ; `flutter analyze` 530 infos, 0 erreur ; `git diff --check` 0 ; build web √ (856,4 s) |
-| RM-SI-29 | Traçabilité GitHub | PARTIEL | `fix/si-session-2` local `f47c080…` absent de GitHub ; `origin/main` = `17ec9e8…`, `origin/phase5-validation` = `1f7b344…` ; aucun push autorisé |
+| RM-SI-29 | Traçabilité GitHub | CONFORME ET VÉRIFIÉ | `origin/fix/si-session-2` = `4349453c34cd43b0e30ac1bb021f23d67207d2d0`, créé par push explicite ; `origin/main` = `17ec9e8…`, `origin/phase5-validation` = `1f7b344…` inchangés ; aucun merge ni déploiement |
 | RM-SI-30 | Clôture 100 % — audit dix sections et non-régression | CONFORME ET VÉRIFIÉ | suite complète re-exécutée : 412 PASS / 9 skip / 0 échec ; tests SI et POS inclus |
 | RM-SI-31 | Deux actions Imprimer / Télécharger PDF (décision définitive) | CONFORME ET VÉRIFIÉ | `SalesExportService.printReport` + `exportPdf` ; `ReportExport.buildReportPdfBytes` ; tests RM-SI-26/27 |
 | RM-SI-32 | STAGING `fsonhwzqkxbpltbwkgvz` accessible | PARTIEL | hôte joignable (HTTP 401 REST), mais Edge `pharma-api` absent (404) et aucun compte/clé fourni |
