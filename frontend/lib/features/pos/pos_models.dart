@@ -1,4 +1,5 @@
 import '../../core/models/medication.dart';
+import '../../core/utils/calculations.dart';
 
 /// Ligne de panier (calculs réutilisés par le récapitulatif).
 class CartLine {
@@ -44,6 +45,17 @@ class Cart {
       ? subtotal * (globalDiscountPercent / 100)
       : globalDiscountFixed;
   double get total => subtotal + tvaTotal - globalDiscount;
+
+  /// Compatibilité avec le POS de cette branche : expose uniquement les
+  /// grandeurs déjà calculées ci-dessus. Aucune règle financière n'est
+  /// modifiée et aucun second moteur de calcul n'est introduit.
+  SaleTotals get totals => SaleTotals(
+        subtotal: subtotal,
+        discount: globalDiscount,
+        tva: tvaTotal,
+        total: total,
+      );
+
   int get itemCount => lines.fold(0, (s, l) => s + l.quantity.round());
 
   bool get isEmpty => lines.isEmpty;

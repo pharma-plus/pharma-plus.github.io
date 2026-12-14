@@ -46,7 +46,14 @@ class _SalesComparisonsPageState extends State<SalesComparisonsPage> {
     final k = c.analytics?.kpis;
     final prev = c.previousKpis;
 
-    final rows = <Widget>[
+    final noData = c.loading || c.dataUnavailable || c.error != null;
+    final rows = noData
+        ? <Widget>[
+            const SalesNotice(
+                message:
+                    'Comparaison indisponible : données de la période non chargées.'),
+          ]
+        : <Widget>[
       _comparisonRow('CA TTC', k?.grossRevenue ?? 0, prev?.grossRevenue, 'MAD'),
       _comparisonRow('CA HT net', k?.netRevenue ?? 0, prev?.netRevenue, 'MAD'),
       _comparisonRow('TVA facturée', k?.taxTotal ?? 0, prev?.taxTotal, 'MAD'),

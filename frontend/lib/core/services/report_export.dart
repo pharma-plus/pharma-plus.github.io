@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -31,11 +33,12 @@ class ReportExport {
   // ------------------------------------------------------------------
   // PDF — rapport complet multi-sections
   // ------------------------------------------------------------------
-  static Future<void> exportPdf(
+  static Future<Uint8List> buildReportPdfBytes(
     String title,
     List<Map<String, dynamic>> sections,
-    String periodLabel,
-  ) async {
+    String periodLabel, {
+    String? pharmacyName,
+  }) async {
     final pdf = pw.Document();
     pdf.addPage(pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
@@ -49,6 +52,10 @@ class ReportExport {
                     fontWeight: pw.FontWeight.bold,
                     color: PdfColors.green800)),
           ),
+          if (pharmacyName != null && pharmacyName.trim().isNotEmpty)
+            pw.Center(
+                child: pw.Text(pharmacyName.trim(),
+                    style: const pw.TextStyle(fontSize: 11))),
           pw.Center(
             child: pw.Text(title,
                 style:
@@ -98,12 +105,26 @@ class ReportExport {
             style: pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
       ),
     ));
-    final bytes = await pdf.save();
+    return pdf.save();
+  }
+
+  static Future<void> exportPdf(
+    String title,
+    List<Map<String, dynamic>> sections,
+    String periodLabel, {
+    String? pharmacyName,
+  }) async {
+    final bytes = await buildReportPdfBytes(
+      title,
+      sections,
+      periodLabel,
+      pharmacyName: pharmacyName,
+    );
     if (downloadSupported) {
       downloadBytes('PHARMA+_${title}_${_dateStamp()}.pdf'.replaceAll(' ', '_'),
           bytes, 'application/pdf');
     } else {
-      await Printing.layoutPdf(onLayout: (_) => pdf.save());
+      await Printing.layoutPdf(onLayout: (_) => bytes);
     }
   }
 

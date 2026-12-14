@@ -172,7 +172,11 @@ class _SalesEmployeesPageState extends State<SalesEmployeesPage> {
       if (v.$3 > max) max = v.$3;
     }
     if (max <= 0) max = 1;
-    return Column(
+    return LayoutBuilder(builder: (context, box) {
+      final narrow = box.maxWidth < 500;
+      final labelWidth = narrow ? 64.0 : 92.0;
+      final amountWidth = narrow ? 60.0 : 78.0;
+      return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         for (final v in values)
@@ -181,7 +185,7 @@ class _SalesEmployeesPageState extends State<SalesEmployeesPage> {
             child: Row(
               children: [
                 SizedBox(
-                  width: 92,
+                  width: labelWidth,
                   child: Text(
                     v.$2,
                     overflow: TextOverflow.ellipsis,
@@ -215,7 +219,7 @@ class _SalesEmployeesPageState extends State<SalesEmployeesPage> {
                 ),
                 const SizedBox(width: 8),
                 SizedBox(
-                  width: 78,
+                  width: amountWidth,
                   child: Text(
                     Fmt.number(v.$3, decimals: 2),
                     textAlign: TextAlign.right,
@@ -227,7 +231,8 @@ class _SalesEmployeesPageState extends State<SalesEmployeesPage> {
             ),
           ),
       ],
-    );
+      );
+    });
   }
 
   Widget _buildEmployeeRow(MapEntry<String, List<SalesTransaction>> e) {

@@ -381,3 +381,41 @@ Les blocages suivants empêchent la validation complète de certaines exigences,
 - **Validations** : `dart format` fichiers modifiÃ©s OK ; test ciblÃ© catalogue responsive OK ; `dart format --output=none --set-exit-if-changed lib` non vert uniquement Ã  cause de `pos/pos_page.dart` (zone protÃ©gÃ©e, non modifiÃ©e) ; `dart analyze lib` timeout (env.) ; `flutter test` complet et `flutter build web --release` non rÃ©-exÃ©cutÃ©s Ã  terme (timeouts).
 - **Protections** : POS intact (git status/diff vides vs HEAD) ; aucun changement backend/Supabase ; aucun commit/push/dÃ©ploiement. Travail local/non suivis prÃ©servÃ©s.
 - **Statut global** : smartphone **partiellement corrigÃ© et testÃ© ciblÃ©ment** ; **non terminÃ© au sens vÃ©rifiÃ©** (quality gate complet, preuves runtime, matrices rÃ©solutions, thÃ¨mes/RTL Ã©cran par Ã©cran, mini-POS PC non atteints). Validation finale utilisateur requise.
+
+---
+
+## Mise à jour registre — 25/11/2026 (Session 2 — finalisation Sales Intelligence)
+
+Worktree dédié : `pharma-maroc-gold-si-validation`, branche `fix/si-session-2`, HEAD `f47c080740066b2d02c1c4d9c244e4dd8de9e70f`. POS (`phase5-validation`, `b65239c`) intact, aucun commit/push/merge/déploiement.
+
+| ID | Exigence Session 2 | Statut | Preuve |
+|---|---|---|---|
+| RM-SI-07 | Compilation du module SI (P0 `SalesKpiSection` / `SalesPaymentChart`) | CONFORME ET VÉRIFIÉ | `flutter analyze` : aucune erreur/warning dans `sales_day/**`; signatures corrigées |
+| RM-SI-08 | Honnêteté des données vides/incomplètes (`incomplete`) | CONFORME ET VÉRIFIÉ | `sales_repository.dart` + `sales_day_model.dart`; test `rm_si_session2_test.dart` |
+| RM-SI-09 | Actualisation KPI/graphes après vente POS | CONFORME ET VÉRIFIÉ | `invalidateAllCaches()` → `reload()`; `sales_cache_invalidation_test.dart` |
+| RM-SI-10 | Dédoublonnage pagination (53 transactions / 53 ids) | CONFORME ET VÉRIFIÉ | test réel avec `SalesRepository.loadAllTransactions` (`rm_si_session2_test.dart`) |
+| RM-SI-11 | `meta.total` absent ⇒ export incomplet (jamais tronqué en silence) | CONFORME ET VÉRIFIÉ | `totalReliable` + test dédié |
+| RM-SI-12 | Alertes : états chargement/erreur + seuils explicites | CONFORME ET VÉRIFIÉ | `sales_alerts_page.dart`, `sales_alerts_service.dart`, tests seuils |
+| RM-SI-13 | Comparaison : aucune période précédente périmée | CONFORME ET VÉRIFIÉ | génération `_generation` dans `reload()`/`_loadPrevious` |
+| RM-SI-14 | Bénéfice/marge affichés seulement si coût réel | CONFORME ET VÉRIFIÉ | `showProfit` dans `SalesProductRanking`, garde-fou overview |
+| RM-SI-15 | Isolation multi-pharmacie (contrat client + filtre serveur) | IMPLÉMENTÉ MAIS NON VÉRIFIÉ | test de contrat (`rm_si_session2_test.dart`) ; test croisé A/B avec backend réel non exécuté |
+| RM-SI-16 | Paiements : virgule décimale acceptée | CONFORME ET VÉRIFIÉ | `_parseCash` dans `sales_payments_page.dart` |
+| RM-SI-17 | Navigation « Retour » = historique réel | CONFORME ET VÉRIFIÉ | `sales_intelligence_shell.dart` → `_nav.goBack()` |
+| RM-SI-18 | Build web complet du worktree SI | BLOQUÉ | `pos_page.dart:3561` (`Cart.totals` absent du commit POS de ce worktree) — correction POS interdite par le périmètre |
+| RM-SI-19 | Calculs financiers réels (90 TTC / TVA 15 / HT 75 / coût 60 → bénéfice 30) | CONFORME ET VÉRIFIÉ | `SalesFinancials` + test `rm_si_session2_test.dart` |
+| RM-SI-20 | Retours/remboursements : source absente = N/D | CONFORME ET VÉRIFIÉ | `SalesDayKpis.fromJson` + test dédié |
+| RM-SI-21 | Responsive SI 4 résolutions avec captures réelles | CONFORME ET VÉRIFIÉ | `mr_si_session2_capture_test.dart` + `captures_si_session2/` (4 PNG) |
+| RM-SI-22 | Blocage `Cart.totals` (dépendance partagée autorisée) | CONFORME ET VÉRIFIÉ | getter minimal dans `pos_models.dart`, aucun calcul modifié ; test `rm_si_session2_test.dart` ; backup `patches/MR_SI_Cart_totals_avant.dart.bak` |
+| RM-SI-23 | Moteur financier partagé aligné sur la référence POS | CONFORME ET VÉRIFIÉ | `core/utils/calculations.dart` porté depuis `phase5-validation` ; tests `calculations_edge_test.dart` et `widget_test.dart` alignés ; backups dans `patches/` |
+| RM-SI-24 | Suite complète et build Web Release | CONFORME ET VÉRIFIÉ | `flutter test --no-pub --timeout 180s --concurrency 1` → 410 PASS / 9 skip ; `flutter build web --release --no-pub` → √ Built build\web (1083,4 s) |
+| RM-SI-25 | Isolation A/B réelle deux pharmacies | BLOQUÉ | backend local `127.0.0.1:4001` ne sert pas `/sales/day` ; contrat client/serveur vérifié mais aucun croisement réel exécuté |
+| RM-SI-26 | Deux actions distinctes Imprimer / Télécharger PDF | CONFORME ET VÉRIFIÉ | `SalesExportService.printReport` (Printing.layoutPdf) + `exportPdf` conservé ; `ReportExport.buildReportPdfBytes` avec identité pharmacie ; test `rm_si_session2_test.dart` |
+| RM-SI-27 | Responsive et captures après actions d'impression | CONFORME ET VÉRIFIÉ | 4 captures `captures_si_session2/`, SHA consignés |
+| RM-SI-28 | Suite complète / analyse / build après clôture complémentaire | CONFORME ET VÉRIFIÉ | 412 PASS / 9 skip ; `flutter analyze` 530 infos, 0 erreur ; `git diff --check` 0 ; build web √ (856,4 s) |
+| RM-SI-29 | Traçabilité GitHub | PARTIEL | `fix/si-session-2` local `f47c080…` absent de GitHub ; `origin/main` = `17ec9e8…`, `origin/phase5-validation` = `1f7b344…` ; aucun push autorisé |
+| RM-SI-30 | Clôture 100 % — audit dix sections et non-régression | CONFORME ET VÉRIFIÉ | suite complète re-exécutée : 412 PASS / 9 skip / 0 échec ; tests SI et POS inclus |
+| RM-SI-31 | Deux actions Imprimer / Télécharger PDF (décision définitive) | CONFORME ET VÉRIFIÉ | `SalesExportService.printReport` + `exportPdf` ; `ReportExport.buildReportPdfBytes` ; tests RM-SI-26/27 |
+| RM-SI-32 | STAGING `fsonhwzqkxbpltbwkgvz` accessible | PARTIEL | hôte joignable (HTTP 401 REST), mais Edge `pharma-api` absent (404) et aucun compte/clé fourni |
+| RM-SI-33 | Isolation A/B réelle sur STAGING | BLOQUÉE | aucune API SI déployée sur STAGING, aucun accès autorisé → preuve réelle impossible |
+| RM-SI-34 | Analyse/build/captures re-vérifiés en mission finale | CONFORME ET VÉRIFIÉ | `flutter analyze` 530 infos, 0 erreur ; `git diff --check` 0 ; build √ 646,2 s ; 4 captures SHA consignés |
+| RM-SI-35 | Tests A/B STAGING préparés (non exécutés) | IMPLÉMENTÉ MAIS NON VÉRIFIÉ | `frontend/test/si_staging_isolation_test.dart` + `PROCEDURE_TEST_ISOLATION_SI_STAGING.md` ; 2 tests skippés sans variables ; aucune API SI déployée sur STAGING |

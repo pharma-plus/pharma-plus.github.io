@@ -33,6 +33,10 @@ class _SalesPaymentsPageState extends State<SalesPaymentsPage> {
   double? _theoreticalCash;
   double? _countedCash;
 
+  /// Accepte la virgule décimale des claviers AZERTY/fr.
+  static double? _parseCash(String raw) =>
+      double.tryParse(raw.trim().replaceFirst(',', '.'));
+
   @override
   void initState() {
     super.initState();
@@ -66,6 +70,8 @@ class _SalesPaymentsPageState extends State<SalesPaymentsPage> {
     final slices = c.analytics?.payments ?? const <SalesPaymentSlice>[];
     final totalPaid = k?.paidAmount ?? 0;
     final outstanding = k?.outstandingAmount ?? 0;
+    final noData = c.loading || c.dataUnavailable || c.error != null;
+    String money(num v) => noData ? 'N/D' : Fmt.number(v, decimals: 2);
 
     // L'écart n'a de sens que si les deux montants sont saisis.
     final cashGap = (_theoreticalCash != null && _countedCash != null)
@@ -88,6 +94,9 @@ class _SalesPaymentsPageState extends State<SalesPaymentsPage> {
           subtitle: '${c.periodLabelText} · montants MAD · données réelles API',
         ),
         const SizedBox(height: SalesDesign.spacingSM),
+        if (noData)
+          const SalesNotice(
+              message: 'Paiements indisponibles : données de la période non chargées.'),
         SalesPanel(
           child: Wrap(
             spacing: SalesDesign.spacingLG,
@@ -95,19 +104,19 @@ class _SalesPaymentsPageState extends State<SalesPaymentsPage> {
             children: [
               SalesMetric(
                   label: 'Encaissé',
-                  value: Fmt.number(totalPaid, decimals: 2),
+                  value: money(totalPaid),
                   unit: 'MAD',
                   color: AppColors.sageGreenInk),
               SalesMetric(
                   label: 'Reste à encaisser',
-                  value: Fmt.number(outstanding, decimals: 2),
+                  value: money(outstanding),
                   unit: 'MAD',
                   color: outstanding > 0
                       ? AppColors.pharmaWarning
                       : AppColors.sageGreenInk),
               SalesMetric(
                   label: 'Moyens détectés',
-                  value: '${slices.length}',
+                  value: noData ? 'N/D' : '${slices.length}',
                   color: AppColors.cardBlue),
             ],
           ),
@@ -129,15 +138,13 @@ class _SalesPaymentsPageState extends State<SalesPaymentsPage> {
                     'Caisse théorique (MAD)',
                     _theoreticalController,
                     AppColors.champagneInk,
-                    (v) => setState(
-                        () => _theoreticalCash = double.tryParse(v.trim())),
+                    (v) => setState(() => _theoreticalCash = _parseCash(v)),
                   ),
                   _cashInput(
                     'Caisse comptée (MAD)',
                     _countedController,
                     AppColors.sageGreenInk,
-                    (v) => setState(
-                        () => _countedCash = double.tryParse(v.trim())),
+                    (v) => setState(() => _countedCash = _parseCash(v)),
                   ),
                 ];
                 if (box.maxWidth >= 520) {

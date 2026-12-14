@@ -7,6 +7,7 @@
 // Aucun export partiel n'est présenté comme complet.
 import 'package:flutter/material.dart';
 
+import '../../../core/services/auth_store.dart';
 import '../../../core/theme/colors.dart';
 import '../controllers/sales_day_controller.dart';
 import '../services/sales_export_service.dart';
@@ -55,6 +56,7 @@ class _SalesReportsPageState extends State<SalesReportsPage> {
     _requestFull();
     final ready = a != null && c.fullComplete && c.fullError == null;
     final rows = c.fullRows;
+    final pharmacyName = AuthStore.instance.user?.pharmacyName?.trim();
     final unavailable = c.fullError != null
         ? 'Chargement complet impossible'
         : (!c.fullComplete
@@ -147,15 +149,16 @@ class _SalesReportsPageState extends State<SalesReportsPage> {
           ),
           const SizedBox(height: SalesDesign.spacingMD),
           _exportCard(
-            'Export PDF',
+            'Télécharger PDF',
             Icons.picture_as_pdf,
-            'Rapport PDF complet avec KPI, graphiques et transactions',
+            'Télécharge le rapport PDF complet (KPI, graphiques, transactions)',
             ready
                 ? () => SalesExportService.exportPdf(
                       periodLabel: c.periodLabelText,
                       analytics: a,
                       transactions: rows,
                       scopeLabel: c.fullScopeLabel,
+                      pharmacyName: pharmacyName,
                     )
                 : null,
             unavailable,
@@ -209,13 +212,14 @@ class _SalesReportsPageState extends State<SalesReportsPage> {
           _exportCard(
             'Imprimer',
             Icons.print,
-            'Impression directe du rapport PDF',
+            'Ouvre la fenêtre d’impression du rapport (mise en page A4)',
             ready
-                ? () => SalesExportService.exportPdf(
+                ? () => SalesExportService.printReport(
                       periodLabel: c.periodLabelText,
                       analytics: a,
                       transactions: rows,
                       scopeLabel: c.fullScopeLabel,
+                      pharmacyName: pharmacyName,
                     )
                 : null,
             unavailable,

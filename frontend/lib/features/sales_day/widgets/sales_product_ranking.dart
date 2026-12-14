@@ -23,12 +23,17 @@ class SalesProductRanking extends StatelessWidget {
   final String sortBy;
   final ValueCallback<SalesProductRank>? onProductTap;
 
+  /// Les montants de bénéfice/marge ne sont affichés que si le coût d'achat
+  /// est réellement disponible ; sinon « Bénéf. » serait un chiffre trompeur.
+  final bool showProfit;
+
   const SalesProductRanking({
     super.key,
     required this.title,
     required this.products,
     required this.sortBy,
     this.onProductTap,
+    this.showProfit = true,
   });
 
   static const List<Color> _medals = [
@@ -272,14 +277,15 @@ class SalesProductRanking extends StatelessWidget {
                   SalesDesign.onDark,
                 ),
               ),
-              Expanded(
-                child: _metricChip(
-                  'Bénéf.',
-                  Fmt.money(product.profit),
-                  AppColors.cardBlue,
+              if (showProfit)
+                Expanded(
+                  child: _metricChip(
+                    'Bénéf.',
+                    Fmt.money(product.profit),
+                    AppColors.cardBlue,
+                  ),
                 ),
-              ),
-              if (product.revenue > 0)
+              if (showProfit && product.revenue > 0)
                 Expanded(
                   child: _metricChip(
                     'Marge',

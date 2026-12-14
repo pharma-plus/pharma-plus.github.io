@@ -41,10 +41,15 @@ class _SalesAlertsPageState extends State<SalesAlertsPage> {
   @override
   Widget build(BuildContext context) {
     final c = widget.analytics;
-    final alerts = SalesAlertsService.evaluate(
-      kpis: c.analytics?.kpis,
-      previous: c.previousKpis,
-    );
+    // Tant que les données de la période ne sont pas chargées (ou en erreur),
+    // aucune règle n'est évaluée : « aucune anomalie » serait rassurant à tort.
+    final unavailable = c.loading || c.dataUnavailable || c.error != null;
+    final alerts = unavailable
+        ? const <SalesAlert>[]
+        : SalesAlertsService.evaluate(
+            kpis: c.analytics?.kpis,
+            previous: c.previousKpis,
+          );
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 30),
@@ -60,9 +65,13 @@ class _SalesAlertsPageState extends State<SalesAlertsPage> {
         SalesSectionHeader(
           title: 'Alertes intelligentes',
           subtitle:
-              '${c.periodLabelText} · règles évaluées sur les données réelles · aucun seuil inventé',
+              '${c.periodLabelText} · seuils métier explicites : CA −20 %, remises >20 %, '
+              'annulations >15 %, créances >30 %',
         ),
         const SizedBox(height: SalesDesign.spacingMD),
+        if (unavailable)
+          const SalesNotice(
+              message: 'Alertes non évaluées : données de la période indisponibles.'),
         for (final alert in alerts) _alertCard(alert),
       ],
     );

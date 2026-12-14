@@ -53,9 +53,17 @@ class _SalesProfitsPageState extends State<SalesProfitsPage> {
     final htShare = f.htSharePct;
 
     String unavailable = f.costUnavailableLabel;
-    String money(num? v) =>
-        v == null ? unavailable : Fmt.number(v, decimals: 2);
-    String pct(num? v) => v == null ? unavailable : '${v.toStringAsFixed(1)} %';
+    final noData = c.loading || c.dataUnavailable || c.error != null;
+    String money(num? v) => noData
+        ? 'N/D'
+        : v == null
+            ? unavailable
+            : Fmt.number(v, decimals: 2);
+    String pct(num? v) => noData
+        ? 'N/D'
+        : v == null
+            ? unavailable
+            : '${v.toStringAsFixed(1)} %';
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 30),
@@ -68,6 +76,9 @@ class _SalesProfitsPageState extends State<SalesProfitsPage> {
           onCustomRange: (r) => c.setCustomRange(r),
         ),
         const SizedBox(height: SalesDesign.spacingMD),
+        if (noData)
+          const SalesNotice(
+              message: 'Bénéfices indisponibles : données de la période non chargées.'),
         SalesPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

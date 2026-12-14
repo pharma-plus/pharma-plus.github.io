@@ -30,6 +30,15 @@ class SalesDayController extends ChangeNotifier {
 
   bool _disposed = false;
 
+  /// Génération des chargements : toute réponse d'une génération périmée est
+  /// ignorée (changement de période, invalidation après vente).
+  int _generation = 0;
+
+  /// Page suivante du tableau, avancée explicitement après chaque réponse.
+  /// L'ancien calcul `(txRows.length / pageSize).floor()+1` pouvait re-demander
+  /// la même page quand le dédoublonnage laissait un nombre non multiple.
+  int _txNextPage = 2;
+
   /// Référence à l'instance active (définie par SalesIntelligenceShell).
   /// Permet au POS d'invalider le cache des transactions après une vente
   /// confirmée sans dépendre directement du contrôleur affiché.
@@ -38,7 +47,12 @@ class SalesDayController extends ChangeNotifier {
   /// Invalide le cache complet des transactions sur l'instance active.
   /// À appeler depuis le POS après une vente confirmée (POST /sales 200 OK).
   static void invalidateAllCaches() {
-    _activeInstance?.invalidateFullTransactionsCache();
+    final instance = _activeInstance;
+    if (instance == null) return;
+    instance.invalidateFullTransactionsCache();
+    // Une vente confirmée doit rafraîchir TOUTES les rubriques (KPI, graphes,
+    // comparaisons, tableau), pas seulement le jeu complet de transactions.
+    unawaited(instance.reload());
   }
 
   /// Définit l'instance active (appelé par SalesIntelligenceShell).
@@ -143,9 +157,14 @@ class SalesDayController extends ChangeNotifier {
   Future<void> reload() async {
     _searchDebounce?.cancel();
     _searchDebounce = null;
+    final gen = ++_generation;
     loading = true;
     error = null;
     txError = null;
+    // La période précédente doit être rechargée avec la nouvelle période :
+    // la conserver provoquait des comparaisons avec un ancien écart.
+    previousKpis = null;
+    _txNextPage = 2;
     // Correction P1 : on conserve les dernières données réelles pendant le
     // rechargement. Les mettre à null avant la réponse provoquait un flash
     // « 0 vente / aucun graphique » à chaque changement de période.
@@ -170,6 +189,7 @@ class SalesDayController extends ChangeNotifier {
       offsetMinutes: offsetMinutes,
     );
 
+    if (gen != _generation) return; // réponse périmée : aucune mutation
     if (analyticsRes != null) {
       analytics = analyticsRes;
       error = null;
@@ -189,17 +209,18 @@ class SalesDayController extends ChangeNotifier {
     _notify();
 
     // Comparaison précédente : finalisée après le premier rendu, jamais
-    // bloquante.
-    unawaited(_loadPrevious(r, offsetMinutes));
+    // bloquante, et rattachée à la génération courante.
+    unawaited(_loadPrevious(r, offsetMinutes, gen));
   }
 
   /// Période précédente (même durée) — BEST-EFFORT, silencieux en erreur.
-  Future<void> _loadPrevious(SalesDateRange r, int offsetMinutes) async {
+  Future<void> _loadPrevious(
+      SalesDateRange r, int offsetMinutes, int gen) async {
     try {
       final prev = SalesAnalyticsService.previousOf(r);
       final (a, _) =
           await _repo.loadAnalytics(prev, offsetMinutes: offsetMinutes);
-      if (a != null && !_disposed) {
+      if (a != null && !_disposed && gen == _generation) {
         previousKpis = a.kpis;
         _notify();
       }
@@ -216,7 +237,7 @@ class SalesDayController extends ChangeNotifier {
     txLoadingMore = true;
     _notify();
     final r = range;
-    final page = (txRows.length / _txPageSize).floor() + 1;
+    final page = _txNextPage;
     final (res, err) = await _repo.loadTransactions(
       r,
       SalesTransactionQuery(
@@ -241,6 +262,7 @@ class SalesDayController extends ChangeNotifier {
       }
       txTotal = res.totalServer;
       txError = null;
+      _txNextPage = page + 1;
     }
     _notify();
   }
@@ -267,6 +289,7 @@ class SalesDayController extends ChangeNotifier {
         ..addAll(res.rows);
       txTotal = res.totalServer;
       txError = null;
+      _txNextPage = 2;
     } else if (err != null) {
       txError = err;
     }
@@ -298,6 +321,7 @@ class SalesDayController extends ChangeNotifier {
   /// nouvelle vente. Sans cet appel, le cache [_fullFuture] / [_fullLoadedKey]
   /// conserve l'ancien jeu et les ventes validées ne remontent pas.
   void invalidateFullTransactionsCache() {
+    _generation++;
     _fullLoadedKey = null;
     fullRows = const <SalesTransaction>[];
     fullComplete = false;
@@ -322,12 +346,14 @@ class SalesDayController extends ChangeNotifier {
     }
     final pending = _fullFuture;
     if (pending != null) return pending;
-    final future = _loadFullTransactions(key);
+    final gen = _generation;
+    final future = _loadFullTransactions(key, gen);
     _fullFuture = future;
     return future;
   }
 
-  Future<List<SalesTransaction>?> _loadFullTransactions(String key) async {
+  Future<List<SalesTransaction>?> _loadFullTransactions(
+      String key, int gen) async {
     fullLoading = true;
     fullError = null;
     _notify();
@@ -339,14 +365,17 @@ class SalesDayController extends ChangeNotifier {
         status: SalesTxFilter.all,
         search: '',
       );
-      fullRows = rows ?? const <SalesTransaction>[];
-      fullComplete = complete;
-      fullError = err;
-      if (err == null) _fullLoadedKey = key;
+      if (gen == _generation) {
+        fullRows = rows ?? const <SalesTransaction>[];
+        fullComplete = complete;
+        fullError = err;
+        if (err == null) _fullLoadedKey = key;
+      }
       return rows;
     } finally {
       fullLoading = false;
-      _fullFuture = null;
+      // Ne pas effacer le future d'une génération plus récente.
+      if (gen == _generation) _fullFuture = null;
       _notify();
     }
   }

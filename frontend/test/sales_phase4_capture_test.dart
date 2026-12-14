@@ -180,7 +180,8 @@ void _expectEmeraldShell(WidgetTester tester) {
 
 void _expectKpiGrid(WidgetTester tester, double w) {
   expect(find.byType(SalesKpiSection), findsOneWidget);
-  expect(find.byType(SalesKpiCard), findsNWidgets(8));
+  // 8 KPI historiques + 3 tuiles enrichies honnêtes (produits/bénéfice/marge).
+  expect(find.byType(SalesKpiCard), findsNWidgets(11));
   final grid = tester.widget<GridView>(find.descendant(
     of: find.byType(SalesKpiSection),
     matching: find.byType(GridView),
@@ -342,6 +343,7 @@ void main() {
           case '01_vue_generale':
             expect(find.text('Vue générale'), findsOneWidget);
             _expectKpiGrid(tester, w);
+            await _reveal(tester, find.byType(SalesHourlyChart));
             _expectGoldCurve(tester);
             await _reveal(tester, find.byType(SalesPaymentChart));
             expect(find.byType(SalesPaymentChart), findsOneWidget);
@@ -388,7 +390,7 @@ void main() {
             c.analytics = _emptyAnalytics();
             c.notifyListeners();
             await tester.pump();
-            expect(find.text('Aucune vente · valeurs nulles'), findsOneWidget,
+            expect(find.text('Aucune vente sur la période'), findsOneWidget,
                 reason: 'état vide distinct');
             break;
           case '03_benefices':
@@ -421,7 +423,9 @@ void main() {
             // graphique avant de l'assertion (ListView construit à la demande).
             await _reveal(tester, find.byType(SalesPaymentChart));
             expect(find.byType(SalesPaymentChart), findsOneWidget);
-            expect(find.text('Caisse théorique (indicative, MAD)'),
+            await _reveal(
+                tester, find.text('Caisse théorique (MAD)'));
+            expect(find.text('Caisse théorique (MAD)'),
                 findsOneWidget);
             expect(find.text('Caisse comptée (MAD)'), findsOneWidget);
             await tester.enterText(find.byType(TextField).at(0), '1000');
@@ -450,7 +454,7 @@ void main() {
             expect(find.text('Rapports et exports'), findsOneWidget);
             await _reveal(tester, find.text('Imprimer'));
             for (final label in [
-              'Export PDF',
+              'Télécharger PDF',
               'Export Word (.doc)',
               'Export Excel (CSV)',
               'Export Excel (.xlsx)',

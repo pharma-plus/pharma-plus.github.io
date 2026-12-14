@@ -459,7 +459,9 @@ class _SalesIntelligenceShellState extends State<SalesIntelligenceShell> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _nav.buildBackButton(context, _previous),
+          // « Retour » suit l'historique réel ; « Précédent » reste l'ordre
+          // logique des rubriques (deux actions distinctes).
+          _nav.buildBackButton(context, () => _nav.goBack()),
           const SizedBox(width: 8),
           _nav.buildPreviousButton(context, _previous),
           const SizedBox(width: 8),
@@ -672,12 +674,17 @@ class _SalesDayOverviewPageState extends State<SalesDayOverviewPage> {
                     onProductTap: (_) => widget.onNavigate?.call('products'),
                   ),
                   const SizedBox(height: SalesDesign.spacingMD),
-                  SalesProductRanking(
-                    title: 'Top 10 par bénéfice',
-                    products: topProfit,
-                    sortBy: 'profit',
-                    onProductTap: (_) => widget.onNavigate?.call('products'),
-                  ),
+                  if (finance.hasCost && !c.dataUnavailable)
+                    SalesProductRanking(
+                      title: 'Top 10 par bénéfice',
+                      products: topProfit,
+                      sortBy: 'profit',
+                      onProductTap: (_) => widget.onNavigate?.call('products'),
+                    )
+                  else
+                    const SalesNotice(
+                        message: 'Top 10 par bénéfice non vérifiable : coût '
+                            'd’achat absent ou données non chargées.'),
                 ],
               ),
             ),

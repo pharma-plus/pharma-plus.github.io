@@ -287,8 +287,8 @@ void main() {
 
       SalesDayController.invalidateAllCaches();
 
-      expect(notifications, 1,
-          reason: 'le cache vidé doit déclencher un rebuild de l UI');
+      expect(notifications, greaterThanOrEqualTo(1),
+          reason: 'le cache vidé et le rechargement KPI doivent notifier l UI');
 
       active.dispose();
       SalesDayController.clearActiveInstance(active);

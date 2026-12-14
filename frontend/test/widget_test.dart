@@ -17,7 +17,7 @@ void main() {
       ),
     );
 
-        expect(find.byType(MaterialApp), findsOneWidget);
+    expect(find.byType(MaterialApp), findsOneWidget);
     // Partie L — UN SEUL Splash visuel (celui du HTML #pmg-loading) :
     // l'état Flutter pendant l'initialisation est un état technique
     // DISCRET — SANS indicateur de chargement Flutter (pas de deuxième
@@ -39,19 +39,20 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox.shrink());
 
-        // Remise en % : 10 % sur 200 HT → remise 20, TVA sur 180 = 36, total 216.
-    final pct = calculateSaleTotalExcl(
+    // Règle validée : 10 % sur 200 TTC → remise 20, total 180 TTC,
+    // TVA incluse recalculée sur la base taxable 150 → 30 DH.
+    final pct = calculateSaleTotal(
       [const SaleLine(unitPrice: 200, quantity: 1, tvaRate: 0.20)],
       discountValue: 10,
       discountIsPercent: true,
     );
     expect(pct.subtotal, equals(200.0));
-    expect(pct.tva, equals(36.0));
+    expect(pct.tva, equals(30.0));
     expect(pct.discount, equals(20.0));
-    expect(pct.total, equals(216.0));
+    expect(pct.total, equals(180.0));
 
     // Remise plafonnée au sous-total (jamais négatif / jamais supérieur).
-    final capped = calculateSaleTotalExcl(
+    final capped = calculateSaleTotal(
       [const SaleLine(unitPrice: 50, quantity: 2, tvaRate: 0)],
       discountValue: 999,
       discountIsPercent: false,

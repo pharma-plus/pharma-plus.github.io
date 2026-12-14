@@ -17,10 +17,15 @@ class SalesPaymentChart extends StatelessWidget {
   final List<SalesPaymentSlice> slices;
   final String title;
 
+  /// Quand les données de la période sont indisponibles, aucun graphique ni
+  /// « 0 paiement » n'est affiché : l'état est explicitement inconnu.
+  final bool unavailable;
+
   const SalesPaymentChart({
     super.key,
     required this.slices,
     this.title = 'Répartition des paiements',
+    this.unavailable = false,
   });
 
   static const List<Color> _palette = [
@@ -53,7 +58,18 @@ class SalesPaymentChart extends StatelessWidget {
           style: TextStyle(color: SalesDesign.onDarkMuted, fontSize: 10.5),
         ),
         const SizedBox(height: 14),
-        if (slices.isEmpty)
+        if (unavailable)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 28),
+            child: Center(
+              child: Text(
+                'Répartition des paiements indisponible (données non chargées)',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: SalesDesign.onDarkMuted, fontSize: 12),
+              ),
+            ),
+          )
+        else if (slices.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 28),
             child: Center(

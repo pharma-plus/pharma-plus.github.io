@@ -142,6 +142,8 @@ class SalesRepository {
           topProductsQty: const [],
           topProductsRev: const [],
           topProductsProfit: const [],
+          // Réponse vide/incomplète : les zéros NE SONT PAS des ventes réelles.
+          incomplete: true,
         ),
         null,
       );
@@ -191,6 +193,7 @@ class SalesRepository {
         totalServer: total,
         page: page,
         limit: limit,
+        totalReliable: meta['total'] is num,
       ),
       null,
     );
@@ -211,6 +214,7 @@ class SalesRepository {
     final rows = <SalesTransaction>[];
     final seen = <String>{};
     int total = 0;
+    bool totalReliable = false;
     for (var page = 1; page <= maxPages; page++) {
       final (res, err) = await loadTransactions(
         range,
@@ -235,13 +239,17 @@ class SalesRepository {
         );
       }
       total = res.totalServer;
+      totalReliable = res.totalReliable;
       if (res.rows.isEmpty) break;
       for (final row in res.rows) {
         if (seen.add(row.id)) rows.add(row);
       }
-      if (rows.length >= total || res.rows.length < pageSize) break;
+      if (res.rows.length < pageSize) break;
+      if (totalReliable && rows.length >= total) break;
     }
-    final complete = rows.length >= total;
+    // Sans total serveur fiable, on ne peut pas certifier l'exhaustivité même
+    // si la dernière page est partielle (le serveur a pu changer entre pages).
+    final complete = totalReliable && rows.length >= total;
     return (
       rows,
       null,

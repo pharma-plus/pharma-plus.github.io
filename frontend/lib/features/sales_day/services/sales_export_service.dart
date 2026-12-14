@@ -9,6 +9,7 @@
 /// ============================================================
 
 import 'package:excel/excel.dart';
+import 'package:printing/printing.dart';
 import '../../../core/services/download_file.dart';
 import '../../../core/services/report_export.dart';
 import '../models/sales_day_model.dart';
@@ -165,12 +166,14 @@ class SalesExportService {
     return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}';
   }
 
-  /// Export PDF complet (téléchargement web, sinon impression).
+  /// Téléchargement PDF : conserve le comportement historique (downloadBytes
+  /// sur Web, impression native sur desktop). Aucun changement de contenu.
   static Future<void> exportPdf({
     required String periodLabel,
     required SalesDayAnalytics analytics,
     required List<SalesTransaction> transactions,
     String scopeLabel = '',
+    String? pharmacyName,
   }) async {
     await ReportExport.exportPdf(
       'Ventes du jour',
@@ -181,6 +184,34 @@ class SalesExportService {
         scopeLabel: scopeLabel,
       ),
       periodLabel,
+      pharmacyName: pharmacyName,
+    );
+  }
+
+  /// Impression réelle : ouvre la fenêtre d'impression (navigateur ou
+  /// système) avec la même mise en page A4 que le PDF téléchargé. Aucun
+  /// téléchargement n'est déclenché par cette action.
+  static Future<void> printReport({
+    required String periodLabel,
+    required SalesDayAnalytics analytics,
+    required List<SalesTransaction> transactions,
+    String scopeLabel = '',
+    String? pharmacyName,
+  }) async {
+    final bytes = await ReportExport.buildReportPdfBytes(
+      'Ventes du jour',
+      _sections(
+        analytics,
+        transactions,
+        periodLabel: periodLabel,
+        scopeLabel: scopeLabel,
+      ),
+      periodLabel,
+      pharmacyName: pharmacyName,
+    );
+    await Printing.layoutPdf(
+      onLayout: (_) => bytes,
+      name: 'Rapport_Ventes_${periodLabel.replaceAll(' ', '_')}',
     );
   }
 

@@ -56,7 +56,8 @@ class SalesDayKpis {
   /// 1. CA brut TTC : Σ total (ventes terminées).
   final double grossRevenue;
 
-  /// 2. CA net HT : Σ (subtotal − discount_total).
+  /// 2. CA HT : Σ (total − tax_total) — TVA extraite du TTC
+  ///    après remise, au taux propre du produit.
   final double netRevenue;
 
   /// TVA facturée Σ tax_total (info de cohérence, brut = net + TVA).
@@ -324,7 +325,7 @@ class SalesDayAnalytics {
       topProductsProfit: listOf(j['top_products_by_profit'])
           .map(SalesProductRank.fromJson)
           .toList(),
-      incomplete: j['incomplete'] == true,
+      incomplete: j['incomplete'] == true || !(j['kpis'] is Map),
     );
   }
 }
@@ -425,11 +426,16 @@ class SalesTransactionsPage {
   final int page;
   final int limit;
 
+  /// Vrai uniquement quand le serveur a fourni `meta.total`. Sinon le total
+  /// est une estimation locale et un export ne peut pas être déclaré complet.
+  final bool totalReliable;
+
   const SalesTransactionsPage({
     required this.rows,
     required this.totalServer,
     required this.page,
     required this.limit,
+    this.totalReliable = true,
   });
 
   factory SalesTransactionsPage.fromJson(
@@ -451,6 +457,7 @@ class SalesTransactionsPage {
       totalServer: total,
       page: num.tryParse('${meta['page'] ?? page}')?.toInt() ?? page,
       limit: num.tryParse('${meta['limit'] ?? limit}')?.toInt() ?? limit,
+      totalReliable: meta['total'] != null,
     );
   }
 }

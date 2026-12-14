@@ -13,16 +13,38 @@ import 'dart:math' as math;
 class SaleLine {
   final double unitPrice;
   final double quantity;
-  final double tvaRate; // ex. 0.20
+  final double tvaRate; // fraction : ex. 0.20 pour 20 %
+  /// Remise propre à la ligne, en pourcentage du montant brut de la ligne.
+  final double discountPercent;
   const SaleLine({
     required this.unitPrice,
     required this.quantity,
     this.tvaRate = 0,
+    this.discountPercent = 0,
   });
 
-  /// Montant ligne HT/TTC avant remise globale.
+  /// Montant brut TTC de la ligne avant remise.
   double get lineTotal => unitPrice * quantity;
-  double get lineTva => lineTotal * tvaRate;
+
+  /// Remise de ligne en MAD (plafonnée au brut).
+  double get lineDiscount =>
+      calculateDiscount(lineTotal, discountPercent, isPercent: true);
+
+  /// Montant TTC de la ligne après remise de ligne, avant remise globale.
+  double get lineNet => lineTotal - lineDiscount;
+
+  /// TVA incluse dans la ligne nette, au taux PROPRE DU PRODUIT.
+  double get lineTva => includedVatOf(lineNet, tvaRate);
+}
+
+/// Arrondi commercial à 2 décimales (centime MAD).
+double round2(double v) => (v * 100).roundToDouble() / 100;
+
+/// Extrait la TVA incluse d'un montant TTC au taux [rate] (fraction).
+/// TVA = TTC − TTC / (1 + taux). Jamais un taux unique global.
+double includedVatOf(double ttc, double rate) {
+  if (ttc <= 0 || rate <= 0) return 0;
+  return round2(ttc - ttc / (1 + rate));
 }
 
 /// Montant réellement déduit par une remise.
@@ -52,70 +74,67 @@ class SaleTotals {
   });
 }
 
-/// Calcul central du total d'une vente :
-/// Σ(ligne × qté) − remise = total final (TVA incluse dans les prix).
+/// ============================================================
+/// RÈGLE FINANCIÈRE VALIDÉE (19/11/2026) — SOURCE UNIQUE
+/// ============================================================
+/// Les prix publics marocains (PPV) sont TTC. Une remise s'applique sur
+/// le prix TTC, puis la TVA est RECALCULÉE sur la base taxable après remise,
+/// au TAUX PROPRE DE CHAQUE PRODUIT (jamais un taux unique).
+///
+/// Exemple : produit 100 DH TTC, remise 10 DH, TVA 20 %
+///   → net à payer 90 DH TTC, base taxable 75 DH, TVA incluse 15 DH.
+/// Exemple : même produit à TVA 10 %
+///   → net 90 DH TTC, TVA incluse 8,18 DH (pas 15 DH).
+///
+/// [subtotal] = Σ brut TTC avant remises (informationnel).
+/// [discount] = remises ligne + remise globale.
+/// [total]    = montant TTC réellement à payer = encaissement.
+/// [tva]      = TVA incluse recalculée après remise (pro-rata par ligne).
+/// ============================================================
 SaleTotals calculateSaleTotal(
   List<SaleLine> lines, {
   double discountValue = 0,
   bool discountIsPercent = false,
 }) {
   final subtotal =
-      lines.fold<double>(0, (s, l) => s + l.unitPrice * l.quantity);
-  final discount =
-      calculateDiscount(subtotal, discountValue, isPercent: discountIsPercent);
-  final net = subtotal - discount;
+      round2(lines.fold<double>(0, (s, l) => s + l.unitPrice * l.quantity));
+  final netBeforeGlobal =
+      round2(lines.fold<double>(0, (s, l) => s + l.lineNet));
+  final global = calculateDiscount(netBeforeGlobal, discountValue,
+      isPercent: discountIsPercent);
+  final lineDiscounts = lines.fold<double>(0, (s, l) => s + l.lineDiscount);
+  final net = round2(netBeforeGlobal - global);
+
+  // La TVA est extraite du net TTC, répartie au prorata de chaque ligne
+  // après remise de ligne, avec le taux de cette ligne.
+  var tva = 0.0;
+  if (net > 0 && netBeforeGlobal > 0) {
+    for (final l in lines) {
+      if (l.lineNet <= 0 || l.tvaRate <= 0) continue;
+      final share = l.lineNet / netBeforeGlobal * net;
+      tva += includedVatOf(share, l.tvaRate);
+    }
+    tva = round2(tva);
+  }
   return SaleTotals(
     subtotal: subtotal,
-    discount: discount,
-    // Les prix publics marocains (PPV) sont TTC : la part de TVA est
-    // extraite proportionnellement à la remise appliquée.
-    tva: _includedTva(net, lines, subtotal),
+    discount: round2(lineDiscounts + global),
+    tva: tva,
     total: net,
   );
 }
 
-/// TVA incluse : pour chaque ligne nette, TVA = TTC − TTC/(1+taux).
-double _includedTva(double net, List<SaleLine> lines, double subtotal) {
-  if (net <= 0 || subtotal <= 0) return 0;
-  var tva = 0.0;
-  for (final l in lines) {
-    if (l.tvaRate <= 0) continue;
-    final netLine = l.lineTotal / subtotal * net;
-    tva += netLine - netLine / (1 + l.tvaRate);
-  }
-  return tva;
-}
-
-/// Convention POS / moteur de ventes : prix saisis HORS taxes, la TVA
-/// s'ajoute au total (total = Σ prix×qté + TVA − remise). Utilisée pour
-/// que l'encart POS du dashboard affiche EXACTEMENT les mêmes montants
-/// que le POS complet et que la vente enregistrée.
-/// La remise globale est appliquée AVANT TVA (sur la base HT), alignée backend.
+/// Ancienne convention « prix HT + TVA ajoutée ». Conservée uniquement pour
+/// compatibilité source ; elle DÉLÈGUE désormais à la règle TTC validée afin
+/// qu'aucun appelant oublié ne produise un montant divergent.
+@Deprecated('Utiliser calculateSaleTotal (prix TTC, TVA incluse après remise).')
 SaleTotals calculateSaleTotalExcl(
   List<SaleLine> lines, {
   double discountValue = 0,
   bool discountIsPercent = false,
-}) {
-  final subtotal =
-      lines.fold<double>(0, (s, l) => s + l.unitPrice * l.quantity);
-  final discount =
-      calculateDiscount(subtotal, discountValue, isPercent: discountIsPercent);
-  final net = subtotal - discount;
-  // Garde division par zéro : panier vide ou lignes à prix nul.
-  final tva = subtotal <= 0
-      ? 0.0
-      : lines.fold<double>(0, (s, l) {
-          if (l.tvaRate <= 0) return s;
-          final netLine = l.unitPrice * l.quantity / subtotal * net;
-          return s + netLine * l.tvaRate;
-        });
-  return SaleTotals(
-    subtotal: subtotal,
-    discount: discount,
-    tva: tva,
-    total: net + tva,
-  );
-}
+}) =>
+    calculateSaleTotal(lines,
+        discountValue: discountValue, discountIsPercent: discountIsPercent);
 
 /// Bénéfice = ventes − coûts d'achat (par ligne : (prix vente − coût) × qté).
 double calculateProfit({

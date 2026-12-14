@@ -99,7 +99,7 @@ class SalesAlertsService {
     if (gross > 0 && outstanding > gross * 0.3) {
       final pct = ((outstanding / gross) * 100).toStringAsFixed(0);
       alerts.add(SalesAlert(
-        'Écart de caisse / créances',
+        'Créances / restant à encaisser',
         '$pct % du CA TTC reste à encaisser (${_n(outstanding)} MAD).',
         'medium',
         AppColors.pharmaWarning,
