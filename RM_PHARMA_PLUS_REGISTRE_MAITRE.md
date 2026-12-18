@@ -419,3 +419,4 @@ Worktree dédié : `pharma-maroc-gold-si-validation`, branche `fix/si-session-2`
 | RM-SI-33 | Isolation A/B réelle sur STAGING | BLOQUÉE | aucune API SI déployée sur STAGING, aucun accès autorisé → preuve réelle impossible |
 | RM-SI-34 | Analyse/build/captures re-vérifiés en mission finale | CONFORME ET VÉRIFIÉ | `flutter analyze` 530 infos, 0 erreur ; `git diff --check` 0 ; build √ 646,2 s ; 4 captures SHA consignés |
 | RM-SI-35 | Tests A/B STAGING préparés (non exécutés) | IMPLÉMENTÉ MAIS NON VÉRIFIÉ | `frontend/test/si_staging_isolation_test.dart` + `PROCEDURE_TEST_ISOLATION_SI_STAGING.md` ; 2 tests skippés sans variables ; aucune API SI déployée sur STAGING |
+| RM-SI-36 | Déploiement GitHub Pages (voir en live) | CONFORME ET VÉRIFIÉ | `gh-pages` = `3b959ad35da252fd960dc9a12a97cac58cfcc230`, push fast-forward sans force ; `https://pharma-plus.github.io/` → HTTP 200 ; `main` inchangé |

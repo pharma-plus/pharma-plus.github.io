@@ -84,7 +84,9 @@ Les logs `ApiClient` affichent l'URL par défaut Production, mais tous les tests
 | `origin/main` | `17ec9e8d2dabd8796d7094f442d92c7ed4a35969` (inchangé) |
 | `origin/phase5-validation` | `1f7b344f3f49accfe40942980d0e1ce1e7baa4fe` (inchangé) |
 
-Publication réalisée sur autorisation explicite de l'utilisateur : `git push -u origin fix/si-session-2` → `[new branch] fix/si-session-2 -> fix/si-session-2`. Aucun merge vers `main`, aucun force push, aucun déploiement, aucune écriture Supabase. GitHub confirme le SHA distant identique au HEAD local.
+Publication réalisée sur autorisation explicite de l'utilisateur : `git push -u origin fix/si-session-2` → `[new branch] fix/si-session-2 -> fix/si-session-2`. Aucun merge vers `main`, aucun force push, aucune écriture Supabase.
+
+Déploiement GitHub Pages réalisé sur autorisation explicite ultérieure : build Web de `fix/si-session-2` publié sur `gh-pages` via un worktree détaché basé sur le SHA distant `9d3ff6d…`, commit normal `3b959ad35da252fd960dc9a12a97cac58cfcc230`, push fast-forward `9d3ff6d..3b959ad HEAD -> gh-pages`. Aucun force push, aucune réécriture d'historique, aucun merge vers `main`. Vérification live : `https://pharma-plus.github.io/` → **HTTP 200**, `version.json` → HTTP 200.
 
 ## G. Tableau final des exigences
 
