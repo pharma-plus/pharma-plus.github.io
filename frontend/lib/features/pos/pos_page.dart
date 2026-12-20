@@ -1188,6 +1188,10 @@ class _PosPageState extends State<PosPage> {
               (saleNumber.isNotEmpty ? ' · $saleNumber' : '');
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               duration: const Duration(seconds: 6), content: Text(msg)));
+          // Impression du ticket : toute erreur (asset, pilote, boîte
+          // d'impression indisponible) doit être VISIBLE, jamais avalée.
+          // Sans ce retour, l'opérateur croit que le ticket n'est plus
+          // imprimé alors que la vente est bien enregistrée.
           ReceiptPdf.printSaleReceipt(
             lines: lines,
             pharmacyName: pharmacyName,
@@ -1196,7 +1200,17 @@ class _PosPageState extends State<PosPage> {
             globalDiscountAmount: discountAmount,
             amountReceived: pay.received ?? pay.amount,
             change: change,
-          );
+          ).catchError((Object e) {
+            debugPrint('[POS] printSaleReceipt failed: $e');
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                duration: const Duration(seconds: 8),
+                backgroundColor: AppColors.danger,
+                content: Text(
+                    'Vente enregistrée, mais ticket non imprimé : $e'),
+              ));
+            }
+          });
         }
       } else if (result.error?.code == 'NETWORK_ERROR') {
         // File hors-ligne : vente COMPLÈTE (articles + remise + paiement),
@@ -2420,68 +2434,36 @@ class _PosPageState extends State<PosPage> {
   /// Ancienne interface (tableau), conservée intégralement et accessible
   /// via le bouton « Vue tableau classique » de l'en-tête.
   Widget _buildClassicBody(String locale, {required bool wide}) {
+    // Vue classique demandée : barre de catégories tactile (image 3) à la
+    // place de la recherche + cartes KPI, produits en 3 colonnes, et le
+    // panneau de caisse tactile (image 2) à la place de l'ancien panneau.
     if (wide) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
               flex: 5,
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildSearchRow(locale),
-                    const SizedBox(height: 8),
-                    _buildCategoriesGrid(locale, aspectRatio: 3.5),
-                    const SizedBox(height: 10),
-                    _buildResultsTable(locale),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              flex: 2,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _buildHeldSales(locale),
-                          _buildClientRow(locale),
-                          const SizedBox(height: 8),
-                          _buildDiscountRow(locale),
-                          const SizedBox(height: 8),
-                          _buildTotals(locale),
-                          const SizedBox(height: 10),
-                          _buildPaymentMode(locale),
-                          const SizedBox(height: 8),
-                          if (_paymentMode == 'cash' && !_cart.isEmpty)
-                            _buildCashReceived(locale),
-                          if (_paymentMode == 'cash' && !_cart.isEmpty)
-                            const SizedBox(height: 12),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: AppColors.pharmaSurface.withValues(alpha: 0.92),
-                      border: Border(
-                        top: BorderSide(
-                            color:
-                                AppColors.goldBorder.withValues(alpha: 0.3)),
-                      ),
-                    ),
-                    child: _buildActions(locale),
-                  ),
+                  _offlineBanner(locale),
+                  SizedBox(height: 84, child: _categoryBar()),
+                  const SizedBox(height: 8),
+                  Expanded(child: _buildClassicProductColumns()),
+                ],
+              ),
+            ),
+            const SizedBox(width: 14),
+            SizedBox(
+              width: 420,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _cartPanel(locale)),
+                  const SizedBox(height: 8),
+                  _paymentBar(),
                 ],
               ),
             ),
@@ -2490,47 +2472,170 @@ class _PosPageState extends State<PosPage> {
       );
     }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        _offlineBanner(locale),
+        SizedBox(height: 78, child: _categoryBar(compact: true)),
+        const SizedBox(height: 8),
+        Expanded(flex: 3, child: _buildClassicProductColumns()),
+        const SizedBox(height: 8),
+        Expanded(flex: 6, child: _cartPanel(locale, compact: true)),
+        const SizedBox(height: 6),
+        _paymentBar(compact: true),
+      ],
+    );
+  }
+
+  /// Liste produits en 3 colonnes remplies colonne par colonne :
+  /// colonne 1 → 1, 4, 7… · colonne 2 → 2, 5, 8… · colonne 3 → 3, 6, 9…
+  /// Chaque cellule affiche le produit, son prix (PPV), son stock et les
+  /// actions « fiche rapide » + « ajouter au panier ».
+  Widget _buildClassicProductColumns() {
+    if (_searching && _results.isEmpty) {
+      return const Center(
+          child: CircularProgressIndicator(
+              strokeWidth: 2.5, color: PosPalette.gold));
+    }
+    if (_results.isEmpty) {
+      return Container(
+        decoration: PosPalette.panelDecoration(radius: 14),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                _buildSearchRow(locale),
+                Icon(Icons.inventory_2_outlined,
+                    size: 36,
+                    color: PosPalette.mutedSoft.withValues(alpha: 0.8)),
                 const SizedBox(height: 8),
-                _buildCategoriesGrid(locale),
-                const SizedBox(height: 10),
-                _buildResultsTable(locale),
-                const SizedBox(height: 10),
-                _buildHeldSales(locale),
-                _buildClientRow(locale),
-                const SizedBox(height: 8),
-                _buildDiscountRow(locale),
-                const SizedBox(height: 8),
-                _buildTotals(locale),
-                const SizedBox(height: 10),
-                _buildPaymentMode(locale),
-                const SizedBox(height: 8),
-                if (_paymentMode == 'cash' && !_cart.isEmpty)
-                  _buildCashReceived(locale),
-                if (_paymentMode == 'cash' && !_cart.isEmpty)
-                  const SizedBox(height: 12),
+                const Text('Aucun produit affiché',
+                    style: TextStyle(
+                        color: PosPalette.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                const Text(
+                  'Recherchez, scannez ou choisissez une catégorie.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: PosPalette.muted, fontSize: 11, height: 1.5),
+                ),
               ],
             ),
           ),
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: AppColors.pharmaSurface.withValues(alpha: 0.92),
-            border: Border(
-              top: BorderSide(color: AppColors.goldBorder.withValues(alpha: 0.3)),
+      );
+    }
+    const cols = 3;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var c = 0; c < cols; c++) ...[
+          if (c > 0) const SizedBox(width: 8),
+          Expanded(
+            child: ListView.builder(
+              padding: EdgeInsets.zero,
+              itemCount: (_results.length - c + cols - 1) ~/ cols,
+              itemBuilder: (context, row) {
+                final idx = c + row * cols;
+                if (idx >= _results.length) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _classicProductCell(_results[idx]),
+                );
+              },
             ),
           ),
-          child: _buildActions(locale),
-        ),
+        ],
       ],
+    );
+  }
+
+  Widget _classicProductCell(Medication m) {
+    final stockQty = _stock[m.id];
+    final meta = [
+      if ((m.laboratoryName ?? '').trim().isNotEmpty) m.laboratoryName!,
+      if ((m.dosage ?? '').trim().isNotEmpty) m.dosage!,
+      if ((m.form ?? '').trim().isNotEmpty) m.form!,
+    ].join(' · ');
+    return Material(
+      color: AppColors.pharmaSurface.withValues(alpha: 0.5),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: () => _checkStockAndAdd(m),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border:
+                Border.all(color: AppColors.goldBorder.withValues(alpha: 0.4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(m.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700)),
+              if (meta.isNotEmpty)
+                Text(meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.45),
+                        fontSize: 9.5)),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('PPV ${Fmt.money(m.priceSale)}',
+                            style: const TextStyle(
+                                color: AppColors.pharmaGold,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800)),
+                        Text(
+                            'Stock : ${stockQty == null ? 'Non renseigné' : stockQty.round()}',
+                            style: TextStyle(
+                                color: stockQty == null
+                                    ? Colors.white.withValues(alpha: 0.4)
+                                    : AppColors.emerald,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Fiche rapide',
+                    visualDensity:
+                        const VisualDensity(horizontal: -2, vertical: -2),
+                    icon: const Icon(Icons.info_outline_rounded,
+                        size: 18, color: AppColors.pharmaGold),
+                    onPressed: () => _showQuickInfo(m),
+                  ),
+                  IconButton(
+                    tooltip: 'Ajouter au panier',
+                    visualDensity:
+                        const VisualDensity(horizontal: -2, vertical: -2),
+                    icon: const Icon(Icons.add_circle_outline,
+                        size: 22, color: AppColors.emerald),
+                    onPressed: () => _checkStockAndAdd(m),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
