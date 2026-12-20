@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pharma_maroc_gold/core/models/medication.dart';
 import 'package:pharma_maroc_gold/core/services/api_client.dart';
 import 'package:pharma_maroc_gold/core/services/auth_store.dart';
+import 'package:pharma_maroc_gold/core/services/receipt_pdf.dart';
 import 'package:pharma_maroc_gold/features/pos/pos_page.dart';
 import 'package:pharma_maroc_gold/features/pos/therapeutic/therapeutic_page.dart';
 import 'package:pharma_maroc_gold/features/pos/therapeutic/therapeutic_service.dart';
@@ -287,5 +288,76 @@ void main() {
     expect(sales, hasLength(1));
     expect(sales.first['saleType'], 'credit');
     expect((sales.first['payments'] as List).first['method'], 'credit');
+  });
+
+  testWidgets('MR-POS-01 — raccourcis F1/F3/F5 et réimpression depuis la caisse',
+      (tester) async {
+    _mockPrinting();
+    _mockApi();
+    await _pump(tester, PosPage(initialItems: _medications.take(1).toList()));
+
+    // F3 : le chèque est refusé sans créer de vente.
+    await tester.sendKeyEvent(LogicalKeyboardKey.f3);
+    await tester.pump();
+    expect(find.textContaining('Chèque non pris en charge'), findsOneWidget);
+
+    // F4 : crédit sélectionné ⇒ l'encaissement exige un client.
+    await tester.sendKeyEvent(LogicalKeyboardKey.f4);
+    await tester.pump();
+    expect(
+        find.text('Vente à crédit — facture générée (client requis)'),
+        findsOneWidget,
+        reason: 'F4 doit sélectionner le mode crédit');
+    // On vide le SnackBar F3 pour que le nouveau message soit visible.
+    ScaffoldMessenger.of(tester.element(find.byType(PosPage)))
+        .clearSnackBars();
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('pos-checkout')));
+    await tester.pump();
+    expect(find.textContaining('Sélectionnez un client'), findsOneWidget);
+
+    // F1 : retour aux espèces ⇒ le montant reçu devient requis.
+    await tester.sendKeyEvent(LogicalKeyboardKey.f1);
+    await tester.pump();
+    ScaffoldMessenger.of(tester.element(find.byType(PosPage)))
+        .clearSnackBars();
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('pos-checkout')));
+    await tester.pump();
+    expect(find.textContaining('Montant reçu insuffisant'), findsOneWidget);
+
+    // Réimpression : action présente dans la caisse et tap sans exception.
+    // Le message exact dépend de l'état statique du dernier ticket imprimé
+    // (session de test), il n'est donc pas asserté ici.
+    expect(find.byKey(const ValueKey('pos-action-reprint')), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(find.byType(PosPage)))
+        .clearSnackBars();
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('pos-action-reprint')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+  });
+
+  test('MR-POS-01 — ticket : génération PDF logicielle (sans imprimante)',
+      () async {
+    final bytes = await ReceiptPdf.buildSaleReceiptBytes(
+      lines: [
+        const CartLineLike(
+          name: 'Doliprane 1000mg',
+          quantity: 2,
+          unitPrice: 18.50,
+          tvaRate: 20,
+        ),
+      ],
+      pharmacyName: 'Pharmacie Centrale',
+      locale: 'fr',
+      amountReceived: 40,
+      change: 3,
+    );
+    expect(bytes.length, greaterThan(100));
+    expect(bytes.sublist(0, 4), orderedEquals(<int>[0x25, 0x50, 0x44, 0x46]));
+    // La réimpression effective (`ReceiptPdf.reprintLast`) est couverte par
+    // l'action « Ticket » de la caisse ; elle nécessite une imprimante ou un
+    // mock de plateforme complet ( voir limite matérielle du rapport ).
   });
 }

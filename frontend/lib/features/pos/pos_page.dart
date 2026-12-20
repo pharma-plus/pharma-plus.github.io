@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // PHASE 4 : BarcodeFormat (enum) pour le scanner HID via ScanResult.
@@ -21,7 +20,6 @@ import '../../core/utils/calculations.dart';
 import '../../core/utils/format.dart';
 import '../../core/widgets/barcode_scanner.dart';
 import '../../core/widgets/stock_notification.dart';
-import '../dashboard/pos_category_grid.dart';
 import '../sales_day/controllers/sales_day_controller.dart';
 import 'pos_models.dart';
 import 'payment_models.dart';
@@ -1048,9 +1046,12 @@ class _PosPageState extends State<PosPage> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            _shortcutRow('F1', 'Paiement en espèces'),
             _shortcutRow(
                 'F2 / Ctrl+F', 'Recherche produit (focus + sélection)'),
-            _shortcutRow('F4', 'Sélection du client'),
+            _shortcutRow('F3', 'Chèque : information « non pris en charge »'),
+            _shortcutRow('F4', 'Paiement à crédit (client requis)'),
+            _shortcutRow('F6', 'Sélection du client'),
             _shortcutRow('F9', 'Encaisser la vente'),
             _shortcutRow('Échap', 'Vider la recherche / annuler'),
             _shortcutRow('Tab / Maj+Tab', 'Champ suivant / précédent'),
@@ -1181,13 +1182,17 @@ class _PosPageState extends State<PosPage> {
           final msg = (pay.method == 'card'
                   ? '${S.t('saleSuccess', auth.locale)} · Carte ${pay.cardType ?? ''}'
                   : pay.method == 'credit'
-                      ? '${S.t('saleSuccess', auth.locale)} · Crédit (solde dû)'
+                      ? '${S.t('saleSuccess', auth.locale)} · Crédit (facture générée)'
                       : change > 0
                       ? '${S.t('saleSuccess', auth.locale)} · Monnaie : ${Fmt.money(change)} MAD'
                       : S.t('saleSuccess', auth.locale)) +
               (saleNumber.isNotEmpty ? ' · $saleNumber' : '');
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               duration: const Duration(seconds: 6), content: Text(msg)));
+          // Impression du ticket : toute erreur (asset, pilote, boîte
+          // d'impression indisponible) doit être VISIBLE, jamais avalée.
+          // Sans ce retour, l'opérateur croit que le ticket n'est plus
+          // imprimé alors que la vente est bien enregistrée.
           ReceiptPdf.printSaleReceipt(
             lines: lines,
             pharmacyName: pharmacyName,
@@ -1196,7 +1201,17 @@ class _PosPageState extends State<PosPage> {
             globalDiscountAmount: discountAmount,
             amountReceived: pay.received ?? pay.amount,
             change: change,
-          );
+          ).catchError((Object e) {
+            debugPrint('[POS] printSaleReceipt failed: $e');
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                duration: const Duration(seconds: 8),
+                backgroundColor: AppColors.danger,
+                content: Text(
+                    'Vente enregistrée, mais ticket non imprimé : $e'),
+              ));
+            }
+          });
         }
       } else if (result.error?.code == 'NETWORK_ERROR') {
         // File hors-ligne : vente COMPLÈTE (articles + remise + paiement),
@@ -1517,20 +1532,23 @@ class _PosPageState extends State<PosPage> {
   @override
   Widget build(BuildContext context) {
     final locale = context.watch<AuthStore>().locale;
-    // PHASE 4 (mission 08/11) : navigation clavier professionnelle du POS.
+    // Navigation clavier professionnelle du POS.
     // Tab / Shift+Tab restent gérés nativement par Flutter (parcours de
-    // champs) — ils ne sont volontairement PAS détournés ici. F2/F4/F9,
-    // Ctrl+F (⌘F sur Mac) et Échap sont câblés sur la page entière ; les
-    // feuilles modales (route poussée au-dessus) conservent le comportement
-    // Flutter standard (Échap ferme d'abord la modale).
+    // champs). F1 espèces, F2 recherche, F3 chèque (message d'indisponibilité),
+    // F4 client, F5 crédit, F9 encaisser, Ctrl+F (⌘F) et Échap sont câblés sur
+    // la page entière. Les feuilles modales conservent le comportement Flutter
+    // standard (Échap ferme d'abord la modale).
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.f1): _shortcutCash,
         const SingleActivator(LogicalKeyboardKey.f2): _focusSearch,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
             _focusSearch,
         const SingleActivator(LogicalKeyboardKey.keyF, meta: true):
             _focusSearch,
-        const SingleActivator(LogicalKeyboardKey.f4): _showCustomerPicker,
+        const SingleActivator(LogicalKeyboardKey.f3): _shortcutCheque,
+        const SingleActivator(LogicalKeyboardKey.f4): _shortcutCredit,
+        const SingleActivator(LogicalKeyboardKey.f6): _showCustomerPicker,
         const SingleActivator(LogicalKeyboardKey.f9): _confirmPayment,
         const SingleActivator(LogicalKeyboardKey.escape): _onEscapePos,
         // NOTE : la flèche ↓ n'est PAS interceptée globalement. Un binding
@@ -1563,7 +1581,9 @@ class _PosPageState extends State<PosPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _buildPosHeader(locale),
+                    // La maquette 3 a son propre en-tête : on masque celui de
+                    // la caisse pendant l'assistant pour éviter un doublon.
+                    if (!_therapeuticOpen) _buildPosHeader(locale),
                     Expanded(
                       child: _therapeuticOpen
                           ? TherapeuticPage(
@@ -1607,10 +1627,10 @@ class _PosPageState extends State<PosPage> {
                 gradient: PosPalette.goldGradient,
                 borderRadius: BorderRadius.circular(11),
               ),
-              child: const Icon(Icons.local_pharmacy_rounded,
-                  color: PosPalette.panel, size: 22),
+              child: const Icon(Icons.medical_services_rounded,
+                  color: PosPalette.panel, size: 24),
             ),
-            const SizedBox(width: 9),
+            const SizedBox(width: 10),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -1618,18 +1638,30 @@ class _PosPageState extends State<PosPage> {
                 const Text('PHARMA+',
                     style: TextStyle(
                         color: PosPalette.goldLight,
-                        fontSize: 16,
+                        fontSize: 19,
                         fontWeight: FontWeight.w900,
                         height: 1.05)),
-                Text(
-                  '${S.t('pos', locale)} · ${_branchName()}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      color: PosPalette.muted, fontSize: 10.5),
+                const Text('Santé pour tous',
+                    style: TextStyle(
+                        color: PosPalette.muted, fontSize: 10.5),
                 ),
               ],
             ),
+          ],
+        );
+        final pageTitle = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(S.t('pos', locale),
+                style: const TextStyle(
+                    color: PosPalette.goldLight,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                    height: 1.05)),
+            const Text('Caisse Professionnelle',
+                style: TextStyle(
+                    color: PosPalette.muted, fontSize: 11)),
           ],
         );
         final iconActions = Row(
@@ -1668,45 +1700,62 @@ class _PosPageState extends State<PosPage> {
               ),
           ],
         );
-        final clock = Text(
-          Fmt.time(DateTime.now()),
-          style: const TextStyle(
-              color: PosPalette.muted,
-              fontSize: 12,
-              fontWeight: FontWeight.w800),
+        final now = DateTime.now();
+        final clock = Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(Fmt.time(now),
+                style: const TextStyle(
+                    color: PosPalette.text,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w900)),
+            Text(
+                '${now.day.toString().padLeft(2, '0')}/${now.month.toString().padLeft(2, '0')}/${now.year}',
+                style: const TextStyle(
+                    color: PosPalette.muted, fontSize: 10)),
+          ],
         );
         final user = AuthStore.instance.user;
-        final userName = user == null
-            ? ''
-            : '${user.firstName} ${user.lastName}'.trim();
-        final userChip = userName.isEmpty
-            ? const SizedBox.shrink()
-            : ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 150),
-                child: Row(
+        final userChip = ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 160),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircleAvatar(
+                radius: 17,
+                backgroundColor: PosPalette.surfaceAlt,
+                child: Icon(Icons.person_rounded,
+                    size: 19, color: PosPalette.goldLight),
+              ),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const CircleAvatar(
-                      radius: 14,
-                      backgroundColor: PosPalette.surfaceAlt,
-                      child: Icon(Icons.person_rounded,
-                          size: 17, color: PosPalette.goldLight),
+                    Text(
+                      user == null ? 'Pharmacien' : '${user.firstName}'.trim(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: PosPalette.text,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800),
                     ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        userName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: PosPalette.text,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700),
-                      ),
+                    Text(
+                      user?.roleName ?? 'Admin',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: PosPalette.muted, fontSize: 10),
                     ),
                   ],
                 ),
-              );
+              ),
+            ],
+          ),
+        );
 
         if (wide) {
           final veryWide = c.maxWidth >= 1200;
@@ -1722,43 +1771,46 @@ class _PosPageState extends State<PosPage> {
             child: Row(
               children: [
                 Flexible(
-                  flex: 2,
+                  flex: 3,
                   child: FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: brand),
                 ),
+                const SizedBox(width: 14),
+                if (veryWide)
+                  Flexible(
+                    flex: 2,
+                    child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: pageTitle),
+                  ),
                 const SizedBox(width: 10),
                 Expanded(
-                  flex: 6,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 560),
-                    child: _headerSearch(locale),
-                  ),
+                  flex: 7,
+                  child: _headerSearch(locale),
                 ),
                 const SizedBox(width: 8),
-                _headerIcon(
-                  key: const ValueKey('pos-scan'),
-                  icon: Icons.qr_code_scanner_rounded,
-                  tooltip: 'Scanner un produit',
-                  color: PosPalette.goldLight,
-                  onTap: _scan,
-                ),
+                _scannerButton(),
+                const SizedBox(width: 8),
                 _headerIcon(
                   key: const ValueKey('pos-scan-continuous'),
                   icon: Icons.all_inclusive_rounded,
                   tooltip: 'Scan continu',
                   onTap: _scanContinuous,
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 6),
                 _branchMenu(),
                 if (veryWide) ...[
-                  const SizedBox(width: 8),
-                  Flexible(flex: 2, child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: userChip)),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
+                  userChip,
+                  Container(
+                    width: 1,
+                    height: 30,
+                    margin: const EdgeInsets.symmetric(horizontal: 10),
+                    color: PosPalette.borderGold,
+                  ),
                   clock,
                 ],
                 const SizedBox(width: 8),
@@ -1813,6 +1865,48 @@ class _PosPageState extends State<PosPage> {
           ),
         );
       },
+    );
+  }
+
+  Widget _scannerButton() {
+    return Tooltip(
+      message: 'Scanner un produit',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('pos-scan'),
+          onTap: _scan,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            height: 46,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              gradient: PosPalette.goldGradient,
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: [
+                BoxShadow(
+                  color: PosPalette.gold.withValues(alpha: 0.3),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.qr_code_scanner_rounded,
+                    size: 20, color: PosPalette.panel),
+                SizedBox(width: 8),
+                Text('Scanner',
+                    style: TextStyle(
+                        color: PosPalette.panel,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w900)),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1889,7 +1983,7 @@ class _PosPageState extends State<PosPage> {
       style: const TextStyle(color: PosPalette.text, fontSize: 13),
       decoration: InputDecoration(
         isDense: true,
-        hintText: S.t('search', locale),
+        hintText: 'Rechercher un médicament… (EAN, nom, DCI)',
         hintStyle: TextStyle(
             color: PosPalette.mutedSoft.withValues(alpha: 0.85), fontSize: 12),
         prefixIcon: const Icon(Icons.search_rounded,
@@ -1967,8 +2061,10 @@ class _PosPageState extends State<PosPage> {
                 children: [
                   _offlineBanner(locale),
                   SizedBox(height: 84, child: _categoryBar()),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Expanded(child: _buildProductGrid()),
+                  const SizedBox(height: 8),
+                  _buildFeatureBanners(),
                 ],
               ),
             ),
@@ -1994,9 +2090,9 @@ class _PosPageState extends State<PosPage> {
         _offlineBanner(locale),
         SizedBox(height: 78, child: _categoryBar(compact: true)),
         const SizedBox(height: 8),
-        Expanded(flex: 4, child: _buildProductGrid()),
+        Expanded(flex: 3, child: _buildProductGrid()),
         const SizedBox(height: 8),
-        Expanded(flex: 5, child: _cartPanel(locale, compact: true)),
+        Expanded(flex: 6, child: _cartPanel(locale, compact: true)),
         const SizedBox(height: 6),
         _paymentBar(compact: true),
       ],
@@ -2005,11 +2101,17 @@ class _PosPageState extends State<PosPage> {
 
   Widget _categoryBar({bool compact = false}) {
     final cats = <PosCategory>[
+      const PosCategory(
+        label: 'POS',
+        icon: Icons.point_of_sale_rounded,
+        value: null,
+        keyName: 'pos-category-pos',
+      ),
       PosCategory(
           label: 'Tous',
           icon: Icons.shopping_cart_rounded,
           value: null),
-      for (final f in _facetForms)
+      for (final f in _facetForms.take(6))
         PosCategory(
           label: '${f['label'] ?? f['value']}',
           value: '${f['value']}',
@@ -2022,6 +2124,12 @@ class _PosPageState extends State<PosPage> {
         isOther: true,
         keyName: 'pos-category-autre',
       ),
+      const PosCategory(
+        label: 'Plus',
+        icon: Icons.expand_more_rounded,
+        isPlus: true,
+        keyName: 'pos-category-plus',
+      ),
     ];
     return PosCategoryBar(
       categories: cats,
@@ -2032,6 +2140,10 @@ class _PosPageState extends State<PosPage> {
           _openTherapeutic();
           return;
         }
+        if (cat.isPlus) {
+          _showMoreCategories();
+          return;
+        }
         setState(() {
           _activeForm = cat.value;
           _activePathologie = null;
@@ -2039,6 +2151,130 @@ class _PosPageState extends State<PosPage> {
         _search.clear();
         _searchMedications('');
       },
+    );
+  }
+
+  void _showMoreCategories() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: PosPalette.panel,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(14),
+              child: Text('Autres catégories',
+                  style: TextStyle(
+                      color: PosPalette.goldLight,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w900)),
+            ),
+            for (final f in _facetForms.skip(6))
+              ListTile(
+                dense: true,
+                leading: Icon(posCategoryIcon('${f['value']}'),
+                    color: PosPalette.gold, size: 20),
+                title: Text('${f['label'] ?? f['value']}',
+                    style: const TextStyle(
+                        color: PosPalette.text, fontSize: 13)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() {
+                    _activeForm = '${f['value']}';
+                    _activePathologie = null;
+                  });
+                  _search.clear();
+                  _searchMedications('');
+                },
+              ),
+            for (final p in _pathologies.take(8))
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.healing_rounded,
+                    color: PosPalette.gold, size: 20),
+                title: Text('${p['pathologie']}',
+                    style: const TextStyle(
+                        color: PosPalette.text, fontSize: 13)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() {
+                    _activeForm = null;
+                    _activePathologie = '${p['pathologie']}';
+                  });
+                  _search.clear();
+                  _searchMedications('');
+                },
+              ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.medical_information_rounded,
+                  color: PosPalette.gold, size: 20),
+              title: const Text('Assistant thérapeutique',
+                  style: TextStyle(color: PosPalette.text, fontSize: 13)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openTherapeutic();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFeatureBanners() {
+    const items = <(IconData, String, String)>[
+      (Icons.verified_rounded, 'Vente Sécurisée', '100% Fiable'),
+      (Icons.speed_rounded, 'Caisse Rapide', 'Gain de Temps'),
+      (Icons.insights_rounded, 'Gestion Intelligente', 'Analyse en Temps Réel'),
+    ];
+    return SizedBox(
+      height: 64,
+      child: Row(
+        children: [
+          for (final item in items)
+            Expanded(
+              child: Container(
+                margin: const EdgeInsets.only(right: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  gradient: PosPalette.panelGradient,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: PosPalette.borderGold),
+                ),
+                child: Row(
+                  children: [
+                    Icon(item.$1, size: 22, color: PosPalette.green),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(item.$2,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: PosPalette.text,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900)),
+                          Text(item.$3,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: PosPalette.muted, fontSize: 9.5)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -2136,11 +2372,13 @@ class _PosPageState extends State<PosPage> {
           due: _due,
           change: _change,
           checkout: _checkout,
+          compact: compact,
           onClear: _confirmClearCart,
           onDiscountPercent: () => _showDiscountDialog(locale, true),
           onDiscountAmount: () => _showDiscountDialog(locale, false),
           onCustomer: _showCustomerPicker,
           onHold: _holdCurrentCart,
+          onReprint: _reprintTicket,
           onInfo: () {
             if (_cart.isEmpty) return;
             _showQuickInfo(_cart.lines.first.medication);
@@ -2186,12 +2424,7 @@ class _PosPageState extends State<PosPage> {
           change: _change,
           cashSufficient: _cashSufficient,
           onMode: _selectPaymentMode,
-          onChequeUnavailable: () {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                content: Text(
-                    'Chèque non pris en charge : ce moyen de paiement n’est '
-                    'pas autorisé par le système.')));
-          },
+          onChequeUnavailable: _showChequeUnavailable,
           onKey: _keypadDigit,
           onBackspace: _keypadBackspace,
           onClear: _keypadClear,
@@ -2227,6 +2460,29 @@ class _PosPageState extends State<PosPage> {
       }
     });
     _receivedVN.value = _received;
+  }
+
+  // Raccourcis annoncés dans le bandeau de paiement : ils doivent réellement
+  // agir sur la caisse. En maquette 3, on ne détourne pas le clavier.
+  void _shortcutCash() {
+    if (_therapeuticOpen) return;
+    _selectPaymentMode('cash');
+  }
+
+  void _shortcutCredit() {
+    if (_therapeuticOpen) return;
+    _selectPaymentMode('credit');
+  }
+
+  void _shortcutCheque() {
+    if (_therapeuticOpen) return;
+    _showChequeUnavailable();
+  }
+
+  void _showChequeUnavailable() {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Chèque non pris en charge : ce moyen de paiement n’est '
+            'pas autorisé par le système.')));
   }
 
   void _keypadDigit(String digit) {
@@ -2289,6 +2545,27 @@ class _PosPageState extends State<PosPage> {
         ],
       ),
     );
+  }
+
+  /// Réimpression du dernier ticket depuis la caisse (même mécanisme que le
+  /// réglage « Réimprimer le dernier ticket »). Si aucune vente n'a encore été
+  /// imprimée dans cette session, l'information est explicite.
+  Future<void> _reprintTicket() async {
+    if (!ReceiptPdf.hasLastReceipt) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Aucun ticket à réimprimer dans cette session.')));
+      return;
+    }
+    try {
+      await ReceiptPdf.reprintLast();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Réimpression envoyée à l’imprimante.')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Réimpression impossible : $e')));
+    }
   }
 
   Future<void> _holdCurrentCart() async {
@@ -2420,68 +2697,36 @@ class _PosPageState extends State<PosPage> {
   /// Ancienne interface (tableau), conservée intégralement et accessible
   /// via le bouton « Vue tableau classique » de l'en-tête.
   Widget _buildClassicBody(String locale, {required bool wide}) {
+    // Vue classique demandée : barre de catégories tactile (image 3) à la
+    // place de la recherche + cartes KPI, produits en 3 colonnes, et le
+    // panneau de caisse tactile (image 2) à la place de l'ancien panneau.
     if (wide) {
       return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
               flex: 5,
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildSearchRow(locale),
-                    const SizedBox(height: 8),
-                    _buildCategoriesGrid(locale, aspectRatio: 3.5),
-                    const SizedBox(height: 10),
-                    _buildResultsTable(locale),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              flex: 2,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _buildHeldSales(locale),
-                          _buildClientRow(locale),
-                          const SizedBox(height: 8),
-                          _buildDiscountRow(locale),
-                          const SizedBox(height: 8),
-                          _buildTotals(locale),
-                          const SizedBox(height: 10),
-                          _buildPaymentMode(locale),
-                          const SizedBox(height: 8),
-                          if (_paymentMode == 'cash' && !_cart.isEmpty)
-                            _buildCashReceived(locale),
-                          if (_paymentMode == 'cash' && !_cart.isEmpty)
-                            const SizedBox(height: 12),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: AppColors.pharmaSurface.withValues(alpha: 0.92),
-                      border: Border(
-                        top: BorderSide(
-                            color:
-                                AppColors.goldBorder.withValues(alpha: 0.3)),
-                      ),
-                    ),
-                    child: _buildActions(locale),
-                  ),
+                  _offlineBanner(locale),
+                  SizedBox(height: 84, child: _categoryBar()),
+                  const SizedBox(height: 8),
+                  Expanded(child: _buildClassicProductColumns()),
+                ],
+              ),
+            ),
+            const SizedBox(width: 14),
+            SizedBox(
+              width: 420,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _cartPanel(locale)),
+                  const SizedBox(height: 8),
+                  _paymentBar(),
                 ],
               ),
             ),
@@ -2490,53 +2735,173 @@ class _PosPageState extends State<PosPage> {
       );
     }
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildSearchRow(locale),
-                const SizedBox(height: 8),
-                _buildCategoriesGrid(locale),
-                const SizedBox(height: 10),
-                _buildResultsTable(locale),
-                const SizedBox(height: 10),
-                _buildHeldSales(locale),
-                _buildClientRow(locale),
-                const SizedBox(height: 8),
-                _buildDiscountRow(locale),
-                const SizedBox(height: 8),
-                _buildTotals(locale),
-                const SizedBox(height: 10),
-                _buildPaymentMode(locale),
-                const SizedBox(height: 8),
-                if (_paymentMode == 'cash' && !_cart.isEmpty)
-                  _buildCashReceived(locale),
-                if (_paymentMode == 'cash' && !_cart.isEmpty)
-                  const SizedBox(height: 12),
-              ],
-            ),
-          ),
-        ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: AppColors.pharmaSurface.withValues(alpha: 0.92),
-            border: Border(
-              top: BorderSide(color: AppColors.goldBorder.withValues(alpha: 0.3)),
-            ),
-          ),
-          child: _buildActions(locale),
-        ),
+        _offlineBanner(locale),
+        SizedBox(height: 78, child: _categoryBar(compact: true)),
+        const SizedBox(height: 8),
+        Expanded(flex: 3, child: _buildClassicProductColumns()),
+        const SizedBox(height: 8),
+        Expanded(flex: 6, child: _cartPanel(locale, compact: true)),
+        const SizedBox(height: 6),
+        _paymentBar(compact: true),
       ],
     );
   }
 
-  // ══════════════════════════════════════════
-  //  SECTION 2 : RECHERCHE + SCANNER (sous la barre)
-  // ══════════════════════════════════════════
+  /// Liste produits en 3 colonnes remplies colonne par colonne :
+  /// colonne 1 → 1, 4, 7… · colonne 2 → 2, 5, 8… · colonne 3 → 3, 6, 9…
+  /// Chaque cellule affiche le produit, son prix (PPV), son stock et les
+  /// actions « fiche rapide » + « ajouter au panier ».
+  Widget _buildClassicProductColumns() {
+    if (_searching && _results.isEmpty) {
+      return const Center(
+          child: CircularProgressIndicator(
+              strokeWidth: 2.5, color: PosPalette.gold));
+    }
+    if (_results.isEmpty) {
+      return Container(
+        decoration: PosPalette.panelDecoration(radius: 14),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.inventory_2_outlined,
+                    size: 36,
+                    color: PosPalette.mutedSoft.withValues(alpha: 0.8)),
+                const SizedBox(height: 8),
+                const Text('Aucun produit affiché',
+                    style: TextStyle(
+                        color: PosPalette.text,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                const Text(
+                  'Recherchez, scannez ou choisissez une catégorie.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      color: PosPalette.muted, fontSize: 11, height: 1.5),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    const cols = 3;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var c = 0; c < cols; c++) ...[
+          if (c > 0) const SizedBox(width: 8),
+          Expanded(
+            child: ListView.builder(
+              padding: EdgeInsets.zero,
+              itemCount: (_results.length - c + cols - 1) ~/ cols,
+              itemBuilder: (context, row) {
+                final idx = c + row * cols;
+                if (idx >= _results.length) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _classicProductCell(_results[idx]),
+                );
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _classicProductCell(Medication m) {
+    final stockQty = _stock[m.id];
+    final meta = [
+      if ((m.laboratoryName ?? '').trim().isNotEmpty) m.laboratoryName!,
+      if ((m.dosage ?? '').trim().isNotEmpty) m.dosage!,
+      if ((m.form ?? '').trim().isNotEmpty) m.form!,
+    ].join(' · ');
+    return Material(
+      color: AppColors.pharmaSurface.withValues(alpha: 0.5),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        onTap: () => _checkStockAndAdd(m),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border:
+                Border.all(color: AppColors.goldBorder.withValues(alpha: 0.4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(m.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700)),
+              if (meta.isNotEmpty)
+                Text(meta,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.45),
+                        fontSize: 9.5)),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('PPV ${Fmt.money(m.priceSale)}',
+                            style: const TextStyle(
+                                color: AppColors.pharmaGold,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800)),
+                        Text(
+                            'Stock : ${stockQty == null ? 'Non renseigné' : stockQty.round()}',
+                            style: TextStyle(
+                                color: stockQty == null
+                                    ? Colors.white.withValues(alpha: 0.4)
+                                    : AppColors.emerald,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Fiche rapide',
+                    visualDensity:
+                        const VisualDensity(horizontal: -2, vertical: -2),
+                    icon: const Icon(Icons.info_outline_rounded,
+                        size: 18, color: AppColors.pharmaGold),
+                    onPressed: () => _showQuickInfo(m),
+                  ),
+                  IconButton(
+                    tooltip: 'Ajouter au panier',
+                    visualDensity:
+                        const VisualDensity(horizontal: -2, vertical: -2),
+                    icon: const Icon(Icons.add_circle_outline,
+                        size: 22, color: AppColors.emerald),
+                    onPressed: () => _checkStockAndAdd(m),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ══════════════════════════════════════════
   //  VENTES SUSPENDUES (reprise côté POS complet)
   // ══════════════════════════════════════════
@@ -2607,517 +2972,6 @@ class _PosPageState extends State<PosPage> {
     return '$n article(s) · $when';
   }
 
-  Widget _buildSearchRow(String locale) {
-    return Column(
-      children: [
-        // ── Barre de recherche (≤ 380 px : règle des 10 cm) ──
-        Align(
-          alignment: Alignment.centerLeft,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 380),
-            child: TextField(
-              controller: _search,
-              focusNode: _searchFocus,
-              // Correctif P0 : le lecteur HID (wedge clavier) émet vers le
-              // widget focalisé. Sans autofocus ici, le premier EAN allait au
-              // Focus générique de la page et était perdu.
-              autofocus: true,
-              onChanged: _onSearchChanged,
-              // PHASE 4 : le scanner HID (wedge clavier) saisit l'EAN puis
-              // envoie « Entrée » — onSubmitted route le code vers le même
-              // flux que le scan caméra (voir _onSearchSubmitted).
-              onSubmitted: _onSearchSubmitted,
-              // PHASE 4 corr. : Échap est géré par le CallbackShortcuts de la
-              // page (_onEscapePos). La flèche ↓ reste au comportement natif
-              // (curseur dans le champ). L'ancien RawKeyboardListener partageait
-              // _searchFocus entre
-              // Focus + RawKeyboardListener + TextField (assertion child != this
-              // → exception à la construction, cause du gel).
-              style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: InputDecoration(
-                hintText: S.t('search', locale),
-                prefixIcon: const Icon(Icons.search,
-                    color: AppColors.pharmaMuted, size: 20),
-                suffixIcon: _searching
-                    ? const Padding(
-                        padding: EdgeInsets.all(12),
-                        child: SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2)),
-                      )
-                    : null,
-                fillColor: AppColors.pharmaSurface,
-                filled: true,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.goldBorder)),
-                enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.goldBorder)),
-                focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(color: AppColors.pharmaGold)),
-              ),
-            ),
-          ),
-        ),
-        // ── Bandeau hors-ligne : signale que prix/stock ne sont pas garantis
-        // à jour (données servies depuis le cache local, dernière synchro). ──
-        if (_offlineMode)
-          Container(
-            margin: const EdgeInsets.only(top: 6),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: const Color(0x26FF9800), // orange ~15% opacité
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.orangeAccent),
-            ),
-            child: Row(children: [
-              const Icon(Icons.cloud_off, size: 15, color: Colors.orangeAccent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  _catalogSyncedAt != null
-                      ? '${S.t('offline', locale)} — '
-                          'données du ${_catalogSyncedAt!.hour.toString().padLeft(2, '0')}:'
-                          '${_catalogSyncedAt!.minute.toString().padLeft(2, '0')} '
-                          '(prix/stock non garantis à jour)'
-                      : '${S.t('offline', locale)} — cache local '
-                          '(prix/stock non garantis à jour)',
-                  style:
-                      const TextStyle(fontSize: 11, color: Colors.orangeAccent),
-                ),
-              ),
-            ]),
-          ),
-        const SizedBox(height: 8),
-        // ── Scanner sous la barre (simple + continu) ──
-        Row(children: [
-          Expanded(
-            child: InkWell(
-              onTap: _scan,
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF232B31), Color(0xFF171D22)],
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.goldBorder),
-                ),
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(Icons.qr_code_scanner_rounded,
-                        color: Color(0xFFE9C873), size: 20),
-                    SizedBox(width: 8),
-                    Text('Scanner un produit',
-                        style: TextStyle(
-                            color: Color(0xFFE9C873),
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700)),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          InkWell(
-            onTap: _scanContinuous,
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 14),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF232B31), Color(0xFF171D22)],
-                ),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppColors.goldBorder),
-              ),
-              child: const Row(children: [
-                Icon(Icons.all_inclusive_rounded,
-                    color: Color(0xFFE9C873), size: 20),
-                SizedBox(width: 6),
-                Text('Continu',
-                    style: TextStyle(
-                        color: Color(0xFFE9C873),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700)),
-              ]),
-            ),
-          ),
-        ]),
-      ],
-    );
-  }
-
-  // ══════════════════════════════════════════
-  //  SECTION 3 : CATÉGORIES 3D (facettes réelles)
-  // ══════════════════════════════════════════
-  Widget _buildCategoriesGrid(String locale, {double aspectRatio = 1.0}) {
-    // Cartes = formes réelles du catalogue (avec comptage), pas de
-    // catégories théoriques en dur.
-    final cards = <(String, String?)>[
-      ('Tous', null),
-      for (final f in _facetForms) ('${f['value']}', '${f['value']}'),
-      ('Pathologie', 'pathologie'),
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          S.t('categories', locale),
-          style: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: AppColors.pharmaMuted),
-        ),
-        const SizedBox(height: 6),
-        GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          padding: EdgeInsets.zero,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 4,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: aspectRatio,
-          ),
-          itemCount: cards.length,
-          itemBuilder: (context, index) {
-            final (label, form) = cards[index];
-            final isPatho = form == 'pathologie';
-            final active = !isPatho && form != null && _activeForm == form;
-            final tile = PosCategoryTile(
-              label: label,
-              selected: active,
-              onTap: isPatho
-                  ? () {
-                      if (!_indicationsAvailable) {
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                            content: Text(
-                                'Données non disponibles : aucune indication/pathologie enregistrée.')));
-                        return;
-                      }
-                      _pickPathologie(context);
-                    }
-                  : () {
-                      setState(() {
-                        _activeForm = active ? null : form;
-                      });
-                      _search.clear();
-                      _searchMedications('');
-                    },
-            );
-            if (!isPatho) return tile;
-            return Opacity(
-                opacity: _indicationsAvailable ? 1 : 0.45, child: tile);
-          },
-        ),
-        if (_activePathologie != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Row(
-              children: [
-                Chip(
-                  label: Text('Pathologie : $_activePathologie',
-                      style: const TextStyle(fontSize: 11)),
-                  onDeleted: () {
-                    setState(() => _activePathologie = null);
-                    _searchMedications('');
-                  },
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-
-  /// Choix d'une pathologie parmi les valeurs tracees (table
-  /// medicine_indications). Aucune donnee fabriquee : liste vide =
-  /// message honnete, aucun filtre applique.
-  Future<void> _pickPathologie(BuildContext context) async {
-    if (_pathologies.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Aucune pathologie enregistrée pour le moment.')));
-      return;
-    }
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text('Filtrer par pathologie',
-                  style: TextStyle(fontWeight: FontWeight.w700)),
-            ),
-            for (final p in _pathologies)
-              ListTile(
-                dense: true,
-                title: Text('${p['pathologie']}'),
-                trailing: Text('${p['count'] ?? 0}',
-                    style: const TextStyle(color: AppColors.textMuted)),
-                onTap: () => Navigator.pop(ctx, '${p['pathologie']}'),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (choice == null || choice.isEmpty || !mounted) return;
-    setState(() {
-      _activeForm = null;
-      _activePathologie = choice;
-    });
-    _search.clear();
-    _searchMedications('');
-  }
-
-  // ══════════════════════════════════════════
-  //  SECTION 4 : TABLEAU PRODUIT / QTÉ / TOTAL
-  // ══════════════════════════════════════════
-  Widget _buildResultsTable(String locale) {
-    if (_cart.isEmpty && _results.isEmpty && !_searching) {
-      return Container(
-        padding: const EdgeInsets.all(24),
-        decoration: BoxDecoration(
-          color: AppColors.pharmaSurface.withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(14),
-          border:
-              Border.all(color: AppColors.goldBorder.withValues(alpha: 0.4)),
-        ),
-        child: const Center(
-          child: Text('Recherchez ou scannez un produit pour commencer',
-              style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
-        ),
-      );
-    }
-    return Container(
-      decoration: BoxDecoration(
-        color: AppColors.pharmaSurface.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.goldBorder.withValues(alpha: 0.4)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // ── Header ──
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: AppColors.pharmaGold.withValues(alpha: 0.12),
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(14)),
-            ),
-            child: const Row(
-              children: [
-                Expanded(
-                    flex: 4,
-                    child: Text('PRODUIT',
-                        style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.pharmaGold,
-                            letterSpacing: 0.5))),
-                Expanded(
-                    flex: 2,
-                    child: Text('QTÉ',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.pharmaGold,
-                            letterSpacing: 0.5))),
-                Expanded(
-                    flex: 2,
-                    child: Text('TOTAL',
-                        textAlign: TextAlign.right,
-                        style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.pharmaGold,
-                            letterSpacing: 0.5))),
-                SizedBox(width: 24),
-              ],
-            ),
-          ),
-          // ── Cart lines ──
-          if (_cart.isEmpty && _searching)
-            const Padding(
-              padding: EdgeInsets.all(20),
-              child: Center(
-                  child: CircularProgressIndicator(
-                      strokeWidth: 2, color: AppColors.emerald)),
-            )
-          else if (_cart.isEmpty)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Center(
-                child: Text('Panier vide — ajoutez un produit',
-                    style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.4),
-                        fontSize: 11)),
-              ),
-            )
-          else
-            ...List.generate(_cart.lines.length, (i) {
-              final line = _cart.lines[i];
-              return _ProductRow(
-                name: line.medication.name,
-                qty: line.quantity.round(),
-                lineTotal: line.total,
-                onMinus: () {
-                  setState(() {
-                    if (line.quantity > 1) {
-                      line.quantity -= 1;
-                    } else {
-                      _cart.removeLine(line.medication.id);
-                    }
-                  });
-                },
-                onPlus: () {
-                  final stock = _stock[line.medication.id];
-                  if (stock != null && line.quantity + 1 > stock) {
-                    _showStockNotification(
-                        'stock_insuffisant',
-                        'Stock insuffisant',
-                        'Quantité demandée supérieure au stock disponible.\n'
-                            'Demandée : ${(line.quantity + 1).round()} · Disponible : ${stock.round()}');
-                    return;
-                  }
-                  setState(() => line.quantity += 1);
-                },
-                onDelete: () =>
-                    setState(() => _cart.removeLine(line.medication.id)),
-              );
-            }),
-          // ── Search results to add ──
-          if (_results.isNotEmpty)
-            ...List.generate(_results.length, (i) {
-              final m = _results[i];
-              final stockQty = _stock[m.id];
-              final meta = [
-                if ((m.laboratoryName ?? '').trim().isNotEmpty)
-                  m.laboratoryName!,
-                if ((m.dosage ?? '').trim().isNotEmpty) m.dosage!,
-                if ((m.form ?? '').trim().isNotEmpty) m.form!,
-                if ((m.presentation ?? '').trim().isNotEmpty) m.presentation!,
-              ].join(' · ');
-              return InkWell(
-                onTap: () => _checkStockAndAdd(m),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  decoration: BoxDecoration(
-                    border: Border(
-                        bottom: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.06))),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(m.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600)),
-                            if (meta.isNotEmpty)
-                              Text(meta,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      color:
-                                          Colors.white.withValues(alpha: 0.45),
-                                      fontSize: 9.5)),
-                            Text(
-                                'PPV ${Fmt.money(m.priceSale)}  ·  Stock : ${stockQty == null ? 'Non renseigné' : stockQty.round()}',
-                                style: TextStyle(
-                                    color: stockQty == null
-                                        ? Colors.white.withValues(alpha: 0.4)
-                                        : AppColors.emerald,
-                                    fontSize: 9.5,
-                                    fontWeight: FontWeight.w700)),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Fiche rapide',
-                        visualDensity: const VisualDensity(horizontal: -1, vertical: -1),
-                        icon: const Icon(Icons.info_outline_rounded,
-                            size: 18, color: AppColors.pharmaGold),
-                        onPressed: () => _showQuickInfo(m),
-                      ),
-                      const Icon(Icons.add_circle_outline,
-                          size: 18, color: AppColors.emerald),
-                    ],
-                  ),
-                ),
-              );
-            }),
-        ],
-      ),
-    );
-  }
-
-  // ══════════════════════════════════════════
-  //  SECTION 5 : CLIENT
-  // ══════════════════════════════════════════
-  Widget _buildClientRow(String locale) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: AppColors.pharmaSurface.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.goldBorder.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.person_outline_rounded,
-              size: 20, color: AppColors.pharmaGold),
-          const SizedBox(width: 10),
-          Expanded(
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: _customerId,
-                isExpanded: true,
-                dropdownColor: AppColors.menu,
-                iconEnabledColor: Colors.white70,
-                style: const TextStyle(color: Colors.white, fontSize: 13),
-                items: [
-                  const DropdownMenuItem(
-                    value: null,
-                    child:
-                        Text('Client comptoir', style: TextStyle(fontSize: 13)),
-                  ),
-                  ..._customers.map((c) => DropdownMenuItem(
-                        value: '${c['id']}',
-                        child: Text(
-                          '${c['first_name'] ?? ''} ${c['last_name'] ?? ''}'
-                              .trim(),
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      )),
-                ],
-                onChanged: (v) => setState(() => _customerId = v),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   // ══════════════════════════════════════════
   //  SECTION 6 : REMISE
   // ══════════════════════════════════════════
@@ -3162,152 +3016,6 @@ class _PosPageState extends State<PosPage> {
           onChanged: (v) => setState(() => _discountIsPercent = v),
         ),
       ],
-    );
-  }
-
-  // ══════════════════════════════════════════
-  //  SECTION 7+8 : SOUS-TOTAL / TOTAL
-  // ══════════════════════════════════════════
-  Widget _buildTotals(String locale) {
-    final t = _totals;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppColors.pharmaSurface.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.goldBorder.withValues(alpha: 0.4)),
-      ),
-      child: Column(
-        children: [
-          _TotalLine(label: S.t('subtotal', locale), value: t.subtotal),
-          if (t.discount > 0)
-            _TotalLine(
-                label:
-                    '${S.t('discount', locale)} (${_discountIsPercent ? "${_cart.globalDiscountPercent.toStringAsFixed(0)}%" : Fmt.money(_cart.globalDiscountFixed)})',
-                value: -t.discount,
-                color: AppColors.danger),
-          _TotalLine(label: S.t('tva', locale), value: t.tva),
-          const Divider(height: 12, color: AppColors.goldBorder),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('TOTAL',
-                  style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.white)),
-              Text('${Fmt.money(t.total)} MAD',
-                  style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w900,
-                      color: AppColors.pharmaGold)),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ══════════════════════════════════════════
-  //  SECTION 9 : MODE DE PAIEMENT
-  // ══════════════════════════════════════════
-  Widget _buildPaymentMode(String locale) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppColors.pharmaSurface.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.goldBorder.withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('MODE DE PAIEMENT',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.pharmaMuted,
-                  letterSpacing: 0.6)),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                  child: _PaymentChip(
-                icon: Icons.payments_rounded,
-                label: 'Espèces',
-                selected: _paymentMode == 'cash',
-                onTap: () => setState(() => _paymentMode = 'cash'),
-                selectedColor: AppColors.sageGreen,
-              )),
-              const SizedBox(width: 6),
-              Expanded(
-                  child: _PaymentChip(
-                icon: Icons.credit_card,
-                label: 'Visa',
-                selected: _paymentMode == 'visa',
-                onTap: () => setState(() => _paymentMode = 'visa'),
-                logo: _buildVisaLogo(_paymentMode == 'visa'),
-                selectedColor: const Color(0xFF1A1F71),
-              )),
-              const SizedBox(width: 6),
-              Expanded(
-                  child: _PaymentChip(
-                icon: Icons.credit_card,
-                label: 'Mastercard',
-                selected: _paymentMode == 'mastercard',
-                onTap: () => setState(() => _paymentMode = 'mastercard'),
-                logo: _buildMastercardLogo(),
-                selectedColor: const Color(0xFFD4760A),
-              )),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildVisaLogo(bool active) {
-    return Container(
-      width: 42,
-      height: 26,
-      decoration: BoxDecoration(
-        gradient: active
-            ? const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                    Color(0xFF1A237E),
-                    Color(0xFF283593),
-                    Color(0xFF1A1F71)
-                  ])
-            : null,
-        color: active ? null : const Color(0xFF1A1F71),
-        borderRadius: BorderRadius.circular(4),
-        boxShadow: active
-            ? [
-                BoxShadow(
-                  color: const Color(0xFF1A1F71).withValues(alpha: 0.5),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-              ]
-            : null,
-      ),
-      alignment: Alignment.center,
-      child: const Text('VISA',
-          style: TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 1.2)),
-    );
-  }
-
-  Widget _buildMastercardLogo() {
-    return SizedBox(
-      width: 40,
-      height: 24,
-      child: CustomPaint(painter: _MastercardLogoPainter()),
     );
   }
 
@@ -3443,118 +3151,6 @@ class _PosPageState extends State<PosPage> {
     );
   }
 
-  // ══════════════════════════════════════════
-  //  SECTION 11 : ACTIONS
-  // ══════════════════════════════════════════
-  Widget _buildActions(String locale) {
-    // Le bouton Payer dépend de _cashSufficient → _received : on limite
-    // la reconstruction à cette rangée quand le montant reçu change.
-    return ValueListenableBuilder<double>(
-      valueListenable: _receivedVN,
-      builder: (context, _, __) {
-        final canPay = !_cart.isEmpty &&
-            !_checkout &&
-            (_paymentMode != 'cash' || _cashSufficient);
-        return Row(
-          children: [
-            Expanded(
-              child: _PosButton(
-                label: 'Vider',
-                icon: Icons.delete_outline_rounded,
-                color: const Color(0xFFB3372F),
-                enabled: !_cart.isEmpty,
-                onTap: () {
-                  if (_cart.isEmpty) return;
-                  showDialog(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: const Text('Vider le panier ?'),
-                      content:
-                          const Text('Tous les produits seront supprimés.'),
-                      actions: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('Annuler')),
-                        TextButton(
-                            onPressed: () {
-                              Navigator.pop(ctx);
-                              setState(() {
-                                _cart.clear();
-                                _received = 0;
-                                _receivedCtrl.clear();
-                              });
-                              _receivedVN.value = 0;
-                            },
-                            child: const Text('Vider',
-                                style: TextStyle(color: AppColors.danger))),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: _PosButton(
-                label: 'Suspendre',
-                icon: Icons.pause_circle_outline_rounded,
-                color: const Color(0xFFB98A1F),
-                enabled: !_cart.isEmpty,
-                onTap: () async {
-                  if (_cart.isEmpty) return;
-                  await _holdCart();
-                  if (!mounted) return;
-                  setState(() {
-                    _cart.clear();
-                    _received = 0;
-                    _receivedCtrl.clear();
-                    _discountCtrl.clear();
-                    _discountIsPercent = true;
-                  });
-                  _receivedVN.value = 0;
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                        content: Text('Vente suspendue — reprenez-la ici.')),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: _PayButton(
-                label: _checkout
-                    ? 'Enregistrement…'
-                    : canPay
-                        ? 'Payer'
-                        : _paymentMode == 'cash' &&
-                                _received > 0 &&
-                                !_cashSufficient
-                            ? 'Montant insuffisant'
-                            : 'Payer',
-                enabled: canPay || _checkout,
-                onTap: canPay ? () => _confirmPayment() : null,
-                // Feedback EXPLICITE : le tap ne doit JAMAIS sembler « mort ».
-                onDisabledTap: () {
-                  final reason = _cart.isEmpty
-                      ? 'Ajoutez au moins un produit au panier.'
-                      : _checkout
-                          ? 'Enregistrement en cours…'
-                          : _paymentMode == 'cash' && !_cashSufficient
-                              ? 'Montant reçu insuffisant — reste ${Fmt.money(_due)} MAD à payer.'
-                              : 'Paiement impossible pour le moment.';
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(reason)),
-                  );
-                },
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   // ── Totaux ──
   /// Source unique : le montant affiché est le montant encaissé et le montant
   /// que l'Edge enregistrera (TVA incluse recalculée après remise).
@@ -3564,278 +3160,6 @@ class _PosPageState extends State<PosPage> {
 // ════════════════════════════════════════
 //  WIDGETS PRIVÉS
 // ════════════════════════════════════════
-
-class _ProductRow extends StatelessWidget {
-  final String name;
-  final int qty;
-  final double lineTotal;
-  final VoidCallback onMinus;
-  final VoidCallback onPlus;
-  final VoidCallback onDelete;
-  const _ProductRow({
-    required this.name,
-    required this.qty,
-    required this.lineTotal,
-    required this.onMinus,
-    required this.onPlus,
-    required this.onDelete,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        border: Border(
-            bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06))),
-      ),
-      child: Row(
-        children: [
-          // Product name
-          Expanded(
-            flex: 4,
-            child: Text(name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600)),
-          ),
-          // Qty controls
-          Expanded(
-            flex: 2,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                _QtyBtn(icon: Icons.remove, onTap: onMinus),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Text('$qty',
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800)),
-                ),
-                _QtyBtn(icon: Icons.add, onTap: onPlus),
-              ],
-            ),
-          ),
-          // Total
-          Expanded(
-            flex: 2,
-            child: Text(Fmt.money(lineTotal),
-                textAlign: TextAlign.right,
-                style: const TextStyle(
-                    color: AppColors.pharmaGold,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800)),
-          ),
-          // Delete
-          GestureDetector(
-            onTap: onDelete,
-            child: const Padding(
-              padding: EdgeInsets.only(left: 8),
-              child:
-                  Icon(Icons.close_rounded, size: 16, color: AppColors.danger),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _QtyBtn extends StatelessWidget {
-  final IconData icon;
-  final VoidCallback onTap;
-  const _QtyBtn({required this.icon, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    // Zone de toucher 44x44 (norme tactile) avec un visuel compact de 28x28
-    // centré : l'apparence reste identique mais la cible devient tactile.
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: SizedBox(
-        width: 44,
-        height: 44,
-        child: Center(
-          child: Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: AppColors.emerald.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(icon, size: 14, color: AppColors.emerald),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TotalLine extends StatelessWidget {
-  final String label;
-  final double value;
-  final Color? color;
-  const _TotalLine({required this.label, required this.value, this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label,
-              style: TextStyle(
-                  fontSize: 12,
-                  color: Colors.white.withValues(alpha: 0.7),
-                  fontWeight: FontWeight.w500)),
-          Text('${value < 0 ? '-' : ''}${Fmt.money(value.abs())} MAD',
-              style: TextStyle(
-                  fontSize: 12,
-                  color: color ?? Colors.white,
-                  fontWeight: FontWeight.w700)),
-        ],
-      ),
-    );
-  }
-}
-
-class _PaymentChip extends StatefulWidget {
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final Widget? logo;
-  final Color? selectedColor;
-  const _PaymentChip({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.logo,
-    this.selectedColor,
-  });
-
-  @override
-  State<_PaymentChip> createState() => _PaymentChipState();
-}
-
-class _PaymentChipState extends State<_PaymentChip>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ac;
-  late final Animation<double> _glow;
-
-  @override
-  void initState() {
-    super.initState();
-    _ac = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 1200));
-    _glow = Tween<double>(begin: 0.3, end: 0.8)
-        .animate(CurvedAnimation(parent: _ac, curve: Curves.easeInOut));
-    // Animation continue UNIQUEMENT si le chip est sélectionné : sinon
-    // le contrôleur tournerait à 60 fps inutilement (CPU gaspillé).
-    if (widget.selected) _ac.repeat(reverse: true);
-  }
-
-  @override
-  void didUpdateWidget(covariant _PaymentChip old) {
-    super.didUpdateWidget(old);
-    if (widget.selected != old.selected) {
-      if (widget.selected) {
-        _ac.repeat(reverse: true);
-      } else {
-        _ac.stop();
-        _ac.value = 0;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _ac.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final sc = widget.selectedColor ?? AppColors.emerald;
-    return GestureDetector(
-      onTap: widget.onTap,
-      child: AnimatedBuilder(
-        animation: _glow,
-        builder: (context, child) {
-          final g = widget.selected ? _glow.value : 0.0;
-          return AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-            decoration: BoxDecoration(
-              gradient: widget.selected
-                  ? LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        sc.withValues(alpha: 0.25 + g * 0.2),
-                        sc.withValues(alpha: 0.1),
-                      ],
-                    )
-                  : null,
-              color: widget.selected
-                  ? null
-                  : AppColors.pharmaSurface.withValues(alpha: 0.5),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: widget.selected
-                    ? sc.withValues(alpha: 0.6 + g * 0.3)
-                    : AppColors.goldBorder,
-                width: widget.selected ? 1.6 : 0.8,
-              ),
-              boxShadow: widget.selected
-                  ? [
-                      BoxShadow(
-                        color: sc.withValues(alpha: g * 0.4),
-                        blurRadius: 8 + g * 4,
-                        offset: const Offset(0, 3),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (widget.logo != null) ...[
-                  widget.logo!,
-                  const SizedBox(height: 6),
-                ] else ...[
-                  Icon(widget.icon,
-                      size: 20,
-                      color: widget.selected
-                          ? sc
-                          : Colors.white.withValues(alpha: 0.6)),
-                  const SizedBox(height: 6),
-                ],
-                Text(widget.label,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: widget.selected
-                            ? sc
-                            : Colors.white.withValues(alpha: 0.6))),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
 
 class _DiscountToggle extends StatelessWidget {
   final bool isPercent;
@@ -3927,297 +3251,4 @@ class _QuickBtn extends StatelessWidget {
       ),
     );
   }
-}
-
-class _PosButton extends StatefulWidget {
-  final String label;
-  final IconData icon;
-  final Color color;
-  final bool enabled;
-  final VoidCallback? onTap;
-  const _PosButton({
-    required this.label,
-    required this.icon,
-    required this.color,
-    required this.enabled,
-    this.onTap,
-  });
-
-  @override
-  State<_PosButton> createState() => _PosButtonState();
-}
-
-class _PosButtonState extends State<_PosButton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ac;
-  late final Animation<double> _glow;
-
-  @override
-  void initState() {
-    super.initState();
-    _ac = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 1200));
-    _glow = Tween<double>(begin: 0.4, end: 0.8)
-        .animate(CurvedAnimation(parent: _ac, curve: Curves.easeInOut));
-    // Animation continue UNIQUEMENT si le bouton est actif : sinon le
-    // contrôleur tournerait à 60 fps inutilement (CPU gaspillé).
-    if (widget.enabled) _ac.repeat(reverse: true);
-  }
-
-  @override
-  void didUpdateWidget(covariant _PosButton old) {
-    super.didUpdateWidget(old);
-    if (widget.enabled != old.enabled) {
-      if (widget.enabled) {
-        _ac.repeat(reverse: true);
-      } else {
-        _ac.stop();
-        _ac.value = 0;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _ac.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = widget.color;
-    return GestureDetector(
-      onTap: widget.enabled ? widget.onTap : null,
-      child: AnimatedBuilder(
-        animation: _glow,
-        builder: (context, child) {
-          final g = widget.enabled ? _glow.value : 0.0;
-          return Container(
-            height: 38,
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: widget.enabled
-                    ? [
-                        c.withValues(alpha: 0.35 + g * 0.25),
-                        c.withValues(alpha: 0.15),
-                      ]
-                    : [
-                        Colors.white.withValues(alpha: 0.04),
-                        Colors.white.withValues(alpha: 0.02),
-                      ],
-              ),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: widget.enabled
-                    ? c.withValues(alpha: 0.5 + g * 0.3)
-                    : Colors.white.withValues(alpha: 0.08),
-                width: widget.enabled ? 1.4 : 0.8,
-              ),
-              boxShadow: widget.enabled
-                  ? [
-                      BoxShadow(
-                        color: c.withValues(alpha: g * 0.35),
-                        blurRadius: 8 + g * 4,
-                        offset: const Offset(0, 3),
-                      ),
-                      BoxShadow(
-                        color: c.withValues(alpha: 0.15),
-                        blurRadius: 2,
-                        offset: const Offset(0, 1),
-                        spreadRadius: -1,
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(widget.icon,
-                    size: 15,
-                    color: widget.enabled
-                        ? c
-                        : Colors.white.withValues(alpha: 0.25)),
-                const SizedBox(width: 5),
-                Text(widget.label,
-                    style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        color: widget.enabled
-                            ? Colors.white.withValues(alpha: 0.9)
-                            : Colors.white.withValues(alpha: 0.25))),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _PayButton extends StatefulWidget {
-  final String label;
-  final bool enabled;
-  final VoidCallback? onTap;
-  final VoidCallback? onDisabledTap;
-  const _PayButton({
-    required this.label,
-    required this.enabled,
-    this.onTap,
-    this.onDisabledTap,
-  });
-
-  @override
-  State<_PayButton> createState() => _PayButtonState();
-}
-
-class _PayButtonState extends State<_PayButton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ac;
-  late final Animation<double> _glow;
-
-  @override
-  void initState() {
-    super.initState();
-    _ac = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 1400));
-    _glow = Tween<double>(begin: 0.4, end: 1.0)
-        .animate(CurvedAnimation(parent: _ac, curve: Curves.easeInOut));
-    // Animation continue UNIQUEMENT si le bouton Payer est actif : sinon
-    // le contrôleur tournerait à 60 fps inutilement (CPU gaspillé).
-    if (widget.enabled) _ac.repeat(reverse: true);
-  }
-
-  @override
-  void didUpdateWidget(covariant _PayButton old) {
-    super.didUpdateWidget(old);
-    if (widget.enabled != old.enabled) {
-      if (widget.enabled) {
-        _ac.repeat(reverse: true);
-      } else {
-        _ac.stop();
-        _ac.value = 0;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _ac.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      // Tap TOUJOURS actif : si désactivé, onDisabledTap affiche la raison.
-      onTap: widget.enabled ? widget.onTap : (widget.onDisabledTap ?? () {}),
-      child: AnimatedBuilder(
-        animation: _glow,
-        builder: (context, child) {
-          final g = widget.enabled ? _glow.value : 0.0;
-          return Container(
-            height: 38,
-            decoration: BoxDecoration(
-              gradient: widget.enabled
-                  ? LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Color.lerp(AppColors.sageGreen,
-                            AppColors.sageGreenLight, g * 0.4)!,
-                        AppColors.sageGreenDark,
-                      ],
-                    )
-                  : null,
-              color:
-                  widget.enabled ? null : Colors.white.withValues(alpha: 0.03),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: widget.enabled
-                    ? const Color(0xFF3A424A).withValues(alpha: 0.6 + g * 0.3)
-                    : Colors.white.withValues(alpha: 0.08),
-              ),
-              boxShadow: widget.enabled
-                  ? [
-                      BoxShadow(
-                        color: AppColors.sageGreen.withValues(alpha: g * 0.45),
-                        blurRadius: 10 + g * 6,
-                        offset: const Offset(0, 3),
-                      ),
-                      BoxShadow(
-                        color:
-                            AppColors.sageGreenLight.withValues(alpha: g * 0.2),
-                        blurRadius: 16 + g * 8,
-                        offset: const Offset(0, 0),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Icon(Icons.payments_outlined,
-                      size: 14,
-                      color: widget.enabled
-                          ? AppColors.sageGreenInk
-                          : Colors.white.withValues(alpha: 0.25)),
-                ),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(widget.label,
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                      style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          color: widget.enabled
-                              ? AppColors.sageGreenInk
-                              : Colors.white.withValues(alpha: 0.25))),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _MastercardLogoPainter extends CustomPainter {
-  @override
-  void paint(Canvas c, Size s) {
-    final cx = s.width / 2, cy = s.height / 2;
-    final r = s.height * 0.38;
-    c.drawCircle(
-        Offset(cx - r * 0.55, cy),
-        r + 1,
-        Paint()
-          ..color = const Color(0x30000000)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
-    c.drawCircle(
-        Offset(cx + r * 0.55, cy),
-        r + 1,
-        Paint()
-          ..color = const Color(0x30000000)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
-    c.drawCircle(
-        Offset(cx - r * 0.55, cy),
-        r,
-        Paint()
-          ..shader = ui.Gradient.radial(Offset(cx - r * 0.55 - 3, cy - 3), r,
-              [const Color(0xFFFF4D4D), const Color(0xFFEB001B)]));
-    c.drawCircle(
-        Offset(cx + r * 0.55, cy),
-        r,
-        Paint()
-          ..shader = ui.Gradient.radial(Offset(cx + r * 0.55 - 3, cy - 3), r,
-              [const Color(0xFFFFC733), const Color(0xFFF79E1B)]));
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter old) => false;
 }

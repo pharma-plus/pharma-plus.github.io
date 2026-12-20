@@ -9,6 +9,7 @@ class PosCategory {
   final IconData icon;
   final int? count;
   final bool isOther;
+  final bool isPlus;
   final String? keyName;
 
   const PosCategory({
@@ -17,6 +18,7 @@ class PosCategory {
     this.value,
     this.count,
     this.isOther = false,
+    this.isPlus = false,
     this.keyName,
   });
 }
@@ -112,7 +114,7 @@ class PosCategoryBar extends StatelessWidget {
   }
 
   Widget _tile(PosCategory cat, double height) {
-    final active = !cat.isOther && cat.value == activeValue;
+    final active = !cat.isOther && !cat.isPlus && cat.value == activeValue;
     return _CategoryTile(
       key: cat.keyName == null ? null : ValueKey<String>(cat.keyName!),
       category: cat,

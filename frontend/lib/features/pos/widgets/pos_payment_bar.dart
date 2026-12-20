@@ -96,7 +96,7 @@ class PosPaymentBar extends StatelessWidget {
                   child: _ModeButton(
                     key: const ValueKey('pos-pay-card'),
                     icon: Icons.credit_card_rounded,
-                    label: 'Carte',
+                    label: 'Carte Bancaire',
                     hotkey: '(F2)',
                     color: PosPalette.blue,
                     selected: _cardSelected,
@@ -165,7 +165,7 @@ class PosPaymentBar extends StatelessWidget {
           ? (ok ? PosPalette.green : PosPalette.orange)
           : PosPalette.muted;
     } else if (paymentMode == 'credit') {
-      label = 'Vente à crédit — solde dû (client requis)';
+      label = 'Vente à crédit — facture générée (client requis)';
       value = Fmt.money(total);
       color = PosPalette.orange;
     } else {

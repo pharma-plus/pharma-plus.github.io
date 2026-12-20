@@ -31,39 +31,47 @@ class PosProductVisual extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final url = (photoUrl ?? '').trim();
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      return SizedBox(
-        height: height,
-        child: Image.network(
-          url,
-          fit: BoxFit.contain,
-          filterQuality: FilterQuality.low,
-          errorBuilder: (_, __, ___) => _packshot(),
-        ),
-      );
-    }
-    return _packshot();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final effective = constraints.maxHeight.isFinite &&
+                constraints.maxHeight < height
+            ? constraints.maxHeight
+            : height;
+        final url = (photoUrl ?? '').trim();
+        if (url.startsWith('http://') || url.startsWith('https://')) {
+          return SizedBox(
+            height: effective,
+            child: Image.network(
+              url,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.low,
+              errorBuilder: (_, __, ___) => _packshot(effective),
+            ),
+          );
+        }
+        return _packshot(effective);
+      },
+    );
   }
 
-  Widget _packshot() {
+  Widget _packshot(double availableHeight) {
     final hash = name.codeUnits.fold<int>(0, (s, c) => s + c * 7);
     final palette = _palettes[hash % _palettes.length];
     final accent = palette[0];
     final deep = palette[1];
     return SizedBox(
-      height: height,
+      height: availableHeight,
       child: LayoutBuilder(
         builder: (context, c) {
-          final w = math.min(c.maxWidth, height * 1.42);
-          final h = height * 0.9;
+          final w = math.min(c.maxWidth, availableHeight * 1.42);
+          final h = availableHeight * 0.9;
           return Stack(
             alignment: Alignment.center,
             clipBehavior: Clip.none,
             children: [
               // ombre de sol
               Positioned(
-                bottom: height * 0.02,
+                bottom: availableHeight * 0.02,
                 child: Container(
                   width: w * 0.7,
                   height: 10,
@@ -104,14 +112,17 @@ class PosProductVisual extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Container(
-                        height: 6,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(colors: [accent, deep]),
-                          borderRadius: BorderRadius.circular(2),
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(colors: [accent, deep]),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                      Expanded(
+                      Flexible(
+                        fit: FlexFit.loose,
                         child: Padding(
                           padding: EdgeInsets.symmetric(
                               horizontal: w * 0.05, vertical: 2),
@@ -144,12 +155,14 @@ class PosProductVisual extends StatelessWidget {
                           ),
                         ),
                       ),
-                      Container(
-                        height: 4,
-                        margin: EdgeInsets.symmetric(horizontal: w * 0.04),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.75),
-                          borderRadius: BorderRadius.circular(2),
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: Container(
+                          margin: EdgeInsets.symmetric(horizontal: w * 0.04),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.75),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
                     ],

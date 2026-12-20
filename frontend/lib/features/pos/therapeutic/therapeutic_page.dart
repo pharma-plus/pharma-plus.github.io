@@ -137,6 +137,42 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
         (sum, m) => sum + m.priceSale,
       );
 
+  void _showMedicationInfo(Medication med) {
+    String v(Object? x) =>
+        (x == null || '$x'.trim().isEmpty) ? 'Non renseigné' : '$x';
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFFF8F4E6),
+        title: Text(med.name,
+            style: const TextStyle(
+                color: Color(0xFF173B27),
+                fontSize: 15,
+                fontWeight: FontWeight.w900)),
+        content: SingleChildScrollView(
+          child: Text(
+            [
+              'DCI : ${v(med.dci)}',
+              'Dosage : ${v(med.dosage)}',
+              'Forme : ${v(med.form)}',
+              'Présentation : ${v(med.presentation)}',
+              'Laboratoire : ${v(med.laboratoryName)}',
+              'Classe thérapeutique : ${v(med.therapeuticClass)}',
+              'PPV : ${Fmt.money(med.priceSale)}',
+            ].join('\n'),
+            style: const TextStyle(
+                color: Color(0xFF3B5142), fontSize: 12, height: 1.6),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Fermer')),
+        ],
+      ),
+    );
+  }
+
   void _validate() {
     final picked = _selection;
     final handler = widget.onValidate;
@@ -174,7 +210,9 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _header(),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
+              _heroBanner(),
+              const SizedBox(height: 8),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, c) {
@@ -197,7 +235,10 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _filters(compact: true),
+                          Flexible(
+                            fit: FlexFit.loose,
+                            child: _filters(compact: true),
+                          ),
                           const SizedBox(height: 10),
                           Expanded(child: _resultsPanel()),
                         ],
@@ -206,6 +247,7 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
                   },
                 ),
               ),
+              _bottomTools(compact: MediaQuery.sizeOf(context).width < 900),
               _footer(),
             ],
           ),
@@ -245,7 +287,7 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    'Assistant Thérapeutique',
+                    'Autre',
                     style: TextStyle(
                       color: PosPalette.text,
                       fontSize: 20,
@@ -255,7 +297,7 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
                   ),
                 ),
                 Text(
-                  'Domaine + indication → produits du catalogue réel',
+                  'Outils et services complémentaires',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -294,20 +336,107 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
     );
   }
 
+  Widget _heroBanner() {
+    return Container(
+      height: 68,
+      margin: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [Color(0xFF0B4026), Color(0xFF1B6B3A), Color(0xFF0A2E1C)],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: PosPalette.borderGold),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: PosPalette.goldGradient,
+            ),
+            child: const Icon(Icons.health_and_safety_rounded,
+                color: PosPalette.panel, size: 26),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: const Text(
+                    'Assistant Thérapeutique',
+                    style: TextStyle(
+                        color: Color(0xFFF4E3AE),
+                        fontSize: 21,
+                        fontWeight: FontWeight.w900),
+                  ),
+                ),
+                const Text('Recherche documentaire par indication thérapeutique',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Colors.white70, fontSize: 11)),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xD8F6F1DE),
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.verified_rounded,
+                    size: 16, color: Color(0xFF1E7A4A)),
+                SizedBox(width: 6),
+                Text('Conseil professionnel',
+                    style: TextStyle(
+                        color: Color(0xFF173B27),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _filters({bool compact = false}) {
     return Container(
       padding: const EdgeInsets.all(14),
-      decoration: PosPalette.panelDecoration(radius: 16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8F4E6),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCCF9E)),
+      ),
       child: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('DOMAINE THÉRAPEUTIQUE', style: PosPalette.label),
+            const Text('DOMAINE THÉRAPEUTIQUE', style: const TextStyle(
+                color: Color(0xFF5B6E60),
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.4)),
             const SizedBox(height: 6),
             _domainCombo(),
             const SizedBox(height: 14),
-            const Text('RECHERCHE D’INDICATION', style: PosPalette.label),
+            const Text('RECHERCHE D’INDICATION', style: const TextStyle(
+                color: Color(0xFF5B6E60),
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.4)),
             const SizedBox(height: 6),
             TextField(
               key: const ValueKey('therapeutic-query'),
@@ -350,7 +479,11 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
               ),
             ),
             const SizedBox(height: 14),
-            const Text('SÉLECTION', style: PosPalette.label),
+            const Text('SÉLECTION', style: const TextStyle(
+                color: Color(0xFF5B6E60),
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.4)),
             const SizedBox(height: 6),
             SegmentedButton<bool>(
               segments: const [
@@ -474,7 +607,11 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
 
   Widget _resultsPanel() {
     return Container(
-      decoration: PosPalette.panelDecoration(radius: 16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8F4E6),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFDCCF9E)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -521,7 +658,43 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
               ],
             ),
           ),
+          _tableHeader(),
           Expanded(child: _resultsBody()),
+        ],
+      ),
+    );
+  }
+
+  Widget _tableHeader() {
+    final compact = MediaQuery.of(context).size.width < 900;
+    return Container(
+      height: 34,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      color: const Color(0xFF0B5A32),
+      child: Row(
+        children: [
+          const Expanded(flex: 4, child: Text('Désignation',
+              style: TextStyle(
+                  color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
+          if (!compact) ...const [
+            Expanded(flex: 3, child: Text('DCI',
+                style: TextStyle(
+                    color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
+            Expanded(flex: 3, child: Text('Laboratoire',
+                style: TextStyle(
+                    color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
+            Expanded(flex: 2, child: Text('Stock',
+                style: TextStyle(
+                    color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
+          ],
+          const Expanded(flex: 2, child: Text('PPV',
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                  color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
+          const SizedBox(width: 96, child: Text('Actions',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800))),
         ],
       ),
     );
@@ -606,8 +779,77 @@ class _TherapeuticPageState extends State<TherapeuticPage> {
           selected: _selected.containsKey(med.id),
           stock: _stock[med.id],
           onTap: () => _toggle(med),
+          onInfo: () => _showMedicationInfo(med),
         );
       },
+    );
+  }
+
+  Widget _bottomTools({bool compact = false}) {
+    const tools = <(IconData, String)>[
+      (Icons.compare_arrows_rounded, 'Comparateur de\nMédicaments'),
+      (Icons.menu_book_rounded, 'Fiches Pratiques\net Références'),
+      (Icons.warning_amber_rounded, 'Alertes et\nRetraits'),
+      (Icons.calculate_rounded, 'Calculs et Outils\n(TVA, Remise, Monnaie)'),
+    ];
+    return Container(
+      height: compact ? 52 : 62,
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+      child: Row(
+        children: [
+          for (final tool in tools)
+            Expanded(
+              child: Container(
+                margin: EdgeInsets.only(right: compact ? 4 : 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8F4E6),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFFDCCF9E)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(tool.$1,
+                        size: compact ? 16 : 20,
+                        color: const Color(0xFF1E7A4A)),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(tool.$2,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Color(0xFF173B27),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                gradient: PosPalette.checkoutGradient,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: const [
+                  Icon(Icons.print_rounded,
+                      size: 20, color: PosPalette.panel),
+                  SizedBox(width: 6),
+                  Text('Imprimer\nla Liste',
+                      maxLines: 2,
+                      style: TextStyle(
+                          color: PosPalette.panel,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900)),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -709,103 +951,129 @@ class _ResultTile extends StatelessWidget {
   final bool selected;
   final double? stock;
   final VoidCallback onTap;
+  final VoidCallback onInfo;
   const _ResultTile({
     required this.medication,
     required this.selected,
     required this.stock,
     required this.onTap,
+    required this.onInfo,
   });
 
   @override
   Widget build(BuildContext context) {
-    final meta = [
-      if ((medication.dci ?? '').isNotEmpty) medication.dci!,
-      if ((medication.form ?? '').isNotEmpty) medication.form!,
-      if ((medication.dosage ?? '').isNotEmpty) medication.dosage!,
-      if ((medication.laboratoryName ?? '').isNotEmpty)
-        medication.laboratoryName!,
-    ].join(' · ');
+    final compact = MediaQuery.of(context).size.width < 900;
     final unavailable = stock != null && stock! <= 0;
-    return Semantics(
-      selected: selected,
-      button: true,
-      label: '${medication.name} — ${Fmt.money(medication.priceSale)}',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(8, 6, 10, 6),
-            decoration: BoxDecoration(
-              color: selected
-                  ? PosPalette.gold.withValues(alpha: 0.12)
-                  : PosPalette.surface.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: selected ? PosPalette.gold : PosPalette.border,
-                width: selected ? 1.4 : 1,
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      decoration: BoxDecoration(
+        color: selected ? const Color(0xFFF2E4B8) : Colors.white,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: selected ? PosPalette.gold : const Color(0xFFDCCF9E),
+          width: selected ? 1.4 : 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          Checkbox(
+            key: ValueKey('therapeutic-check-${medication.id}'),
+            value: selected,
+            onChanged: (_) => onTap(),
+            activeColor: const Color(0xFF1E7A4A),
+            checkColor: Colors.white,
+            side: const BorderSide(color: Color(0xFF1E7A4A)),
+          ),
+          Expanded(
+            flex: 4,
+            child: Text(
+              medication.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  color: Color(0xFF173B27),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800),
+            ),
+          ),
+          if (!compact) ...[
+            Expanded(
+              flex: 3,
+              child: Text(
+                (medication.dci ?? '').isEmpty ? '—' : medication.dci!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: Color(0xFF3B5142), fontSize: 11),
               ),
             ),
+            Expanded(
+              flex: 3,
+              child: Text(
+                (medication.laboratoryName ?? '').isEmpty
+                    ? '—'
+                    : medication.laboratoryName!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    color: Color(0xFF3B5142), fontSize: 11),
+              ),
+            ),
+            Expanded(
+              flex: 2,
+              child: Text(
+                stock == null ? '—' : '${stock!.round()}',
+                style: TextStyle(
+                    color: unavailable
+                        ? PosPalette.danger
+                        : const Color(0xFF1E7A4A),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800),
+              ),
+            ),
+          ],
+          Expanded(
+            flex: 2,
+            child: Text(
+              Fmt.money(medication.priceSale),
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                  color: Color(0xFF9C7422),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900),
+            ),
+          ),
+          SizedBox(
+            width: 96,
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Checkbox(
-                  key: ValueKey('therapeutic-check-${medication.id}'),
-                  value: selected,
-                  onChanged: (_) => onTap(),
-                  activeColor: PosPalette.gold,
-                  checkColor: PosPalette.panel,
-                  side: const BorderSide(color: PosPalette.borderGold),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        medication.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            color: PosPalette.text,
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w800),
-                      ),
-                      if (meta.isNotEmpty)
-                        Text(
-                          meta,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: PosPalette.mutedSoft, fontSize: 10),
-                        ),
-                      Text(
-                        stock == null
-                            ? 'Stock : non renseigné'
-                            : 'Stock : ${stock!.round()}',
-                        style: TextStyle(
-                            color: unavailable
-                                ? PosPalette.danger
-                                : PosPalette.green,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700),
-                      ),
-                    ],
+                Tooltip(
+                  message: 'Voir la fiche',
+                  child: IconButton(
+                    key: ValueKey('therapeutic-info-${medication.id}'),
+                    onPressed: onInfo,
+                    icon: const Icon(Icons.visibility_rounded,
+                        size: 18, color: Color(0xFF1E7A4A)),
+                    visualDensity:
+                        const VisualDensity(horizontal: -1, vertical: -1),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  Fmt.money(medication.priceSale),
-                  style: const TextStyle(
-                      color: PosPalette.goldLight,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w900),
+                Tooltip(
+                  message: 'Ajouter à la sélection',
+                  child: IconButton(
+                    key: ValueKey('therapeutic-add-${medication.id}'),
+                    onPressed: onTap,
+                    icon: const Icon(Icons.add_shopping_cart_rounded,
+                        size: 18, color: Color(0xFF1E7A4A)),
+                    visualDensity:
+                        const VisualDensity(horizontal: -1, vertical: -1),
+                  ),
                 ),
               ],
             ),
           ),
-        ),
+        ],
       ),
     );
   }

@@ -29,10 +29,12 @@ class PosCartPanel extends StatelessWidget {
   final VoidCallback onDiscountAmount;
   final VoidCallback onCustomer;
   final VoidCallback onHold;
+  final VoidCallback onReprint;
   final void Function(CartLine line) onMinus;
   final void Function(CartLine line) onPlus;
   final void Function(CartLine line) onRemove;
   final VoidCallback onInfo;
+  final bool compact;
 
   const PosCartPanel({
     super.key,
@@ -52,10 +54,12 @@ class PosCartPanel extends StatelessWidget {
     required this.onDiscountAmount,
     required this.onCustomer,
     required this.onHold,
+    required this.onReprint,
     required this.onMinus,
     required this.onPlus,
     required this.onRemove,
     required this.onInfo,
+    this.compact = false,
     this.heldSales,
   });
 
@@ -101,7 +105,7 @@ class PosCartPanel extends StatelessWidget {
 
   Widget _header() {
     return Container(
-      height: 50,
+      height: compact ? 42 : 50,
       padding: const EdgeInsets.only(left: 14, right: 4),
       decoration: BoxDecoration(
         gradient: PosPalette.goldGradient,
@@ -181,6 +185,7 @@ class PosCartPanel extends StatelessWidget {
 
   Widget _totalsBlock() {
     final discount = totals.discount;
+    final tvaRate = lines.isEmpty ? 0 : lines.first.tvaRate.round();
     final discountLabel = isPercentDiscount
         ? 'Remise (${discountInput.toStringAsFixed(discountInput == discountInput.roundToDouble() ? 0 : 2)}%)'
         : 'Remise (${Fmt.money(discountInput)})';
@@ -193,10 +198,9 @@ class PosCartPanel extends StatelessWidget {
               color: PosPalette.text),
           if (customerName != null)
             _totalRow('Client', customerName!, color: PosPalette.goldLight),
-          if (discount > 0)
-            _totalRow(discountLabel, '- ${Fmt.money(discount)}',
-                color: PosPalette.danger),
-          _totalRow('TVA (incluse)', Fmt.money(totals.tva),
+          _totalRow(discountLabel, '- ${Fmt.money(discount)}',
+              color: discount > 0 ? PosPalette.danger : PosPalette.muted),
+          _totalRow('TVA ($tvaRate%)', Fmt.money(totals.tva),
               color: PosPalette.muted),
           if (isCash && received > 0)
             _totalRow(
@@ -262,7 +266,7 @@ class PosCartPanel extends StatelessWidget {
 
   Widget _actions() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      padding: EdgeInsets.fromLTRB(10, compact ? 4 : 8, 10, compact ? 4 : 10),
       child: Row(
         children: [
           Expanded(
@@ -300,6 +304,15 @@ class PosCartPanel extends StatelessWidget {
               onTap: lines.isEmpty ? null : onHold,
             ),
           ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _CartAction(
+              key: const ValueKey('pos-action-reprint'),
+              icon: Icons.print_rounded,
+              label: 'Ticket',
+              onTap: onReprint,
+            ),
+          ),
         ],
       ),
     );
@@ -328,8 +341,14 @@ class _CartLineRow extends StatelessWidget {
       if ((line.medication.dosage ?? '').isNotEmpty) line.medication.dosage!,
     ].join(' · ');
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF7F3E4),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
         children: [
           GestureDetector(
             onTap: onInfo,
@@ -354,7 +373,7 @@ class _CartLineRow extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                      color: PosPalette.text,
+                      color: const Color(0xFF173B27),
                       fontSize: 12,
                       fontWeight: FontWeight.w800),
                 ),
@@ -364,12 +383,12 @@ class _CartLineRow extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        color: PosPalette.mutedSoft, fontSize: 9.5),
+                        color: const Color(0xFF5B6E60), fontSize: 9.5),
                   ),
                 Text(
                   'P.TTC : ${Fmt.money(line.unitPrice)}',
                   style: const TextStyle(
-                      color: PosPalette.muted, fontSize: 9.5),
+                      color: Color(0xFF5B6E60), fontSize: 9.5),
                 ),
                 const SizedBox(height: 3),
                 Row(
@@ -385,7 +404,7 @@ class _CartLineRow extends StatelessWidget {
                         line.quantity.round().toString(),
                         textAlign: TextAlign.center,
                         style: const TextStyle(
-                            color: PosPalette.text,
+                            color: Color(0xFF173B27),
                             fontSize: 13,
                             fontWeight: FontWeight.w900),
                       ),
@@ -399,7 +418,7 @@ class _CartLineRow extends StatelessWidget {
                     Text(
                       Fmt.money(line.total),
                       style: const TextStyle(
-                          color: PosPalette.goldLight,
+                          color: Color(0xFF9C7422),
                           fontSize: 12.5,
                           fontWeight: FontWeight.w900),
                     ),
@@ -418,6 +437,7 @@ class _CartLineRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -444,11 +464,11 @@ class _StepBtn extends StatelessWidget {
             height: 44,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: PosPalette.surfaceAlt,
+              color: const Color(0xFFE7E4D8),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: PosPalette.border),
+              border: Border.all(color: const Color(0xFFCFCABB)),
             ),
-            child: Icon(icon, size: 17, color: PosPalette.goldLight),
+            child: Icon(icon, size: 17, color: const Color(0xFF173B27)),
           ),
         ),
       ),
@@ -480,8 +500,8 @@ class _CartAction extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(10),
           child: Container(
-            height: 56,
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+            height: 50,
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
             decoration: BoxDecoration(
               color: PosPalette.surface,
               borderRadius: BorderRadius.circular(10),
