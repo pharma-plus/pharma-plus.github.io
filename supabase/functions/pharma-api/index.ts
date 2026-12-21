@@ -1,5 +1,11 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { decideLoginProfile } from "./login_policy.ts";
+import {
+  buildDuplicateSaleResponse,
+  computePaymentOutcome,
+  computeSaleFinancials,
+  type SaleItemInput,
+} from "./sale_financials.ts";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -6078,11 +6084,11 @@ Deno.serve(async (req) => {
       const notes = body.notes ?? null;
 
       /* Remise globale (panier) : le frontend Flutter envoie
-         discount_percent (0-100) ou discount_amount (>=0). La règle métier
-         (pos_models.dart) : globalDiscount = subtotal * percent/100 si
-         percent>0, sinon amount ; total = subtotal + tvaTotal - globalDiscount.
-         Validation stricte : rejet de valeurs négatives, non numériques ou
-         excessives (>100% pour percent, > subtotal+tva pour amount). */
+         discount_percent (0-100) ou discount_amount (>=0). Règle TTC validée
+         le 19/11/2026 (sale_financials.ts) : la remise s'applique au TTC net
+         après remises de ligne, plafonnée à ce TTC ; percent>0 prime sur
+         amount. Validation : rejet des valeurs négatives, non numériques et
+         percent > 100 ; amount est plafonné au TTC net (jamais négatif). */
       const rawGlobalDiscPct = Number(body.discount_percent ?? body.global_discount_percent ?? 0);
       const rawGlobalDiscAmt = Number(body.discount_amount ?? body.global_discount_amount ?? 0);
       if (!Number.isFinite(rawGlobalDiscPct) || rawGlobalDiscPct < 0 || rawGlobalDiscPct > 100) {
@@ -6175,15 +6181,12 @@ Deno.serve(async (req) => {
         }
       }
 
-      let subtotal = 0, discountTotal = 0, taxTotal = 0, costTotal = 0, lineCount = 0;
-      // Règle TTC : helpers financiers locaux (identiques à calculations.dart).
-      const round2 = (v: number): number => Math.round(v * 100) / 100;
-      const includedVat = (ttc: number, ratePct: number): number => {
-        if (ttc <= 0 || ratePct <= 0) return 0;
-        return round2(ttc - ttc / (1 + ratePct / 100));
-      };
-      const vatLines: Array<{ netTtc: number; tvaRate: number }> = [];
-      const rows: any[] = [];
+      // ── Calculs financiers TTC (règle validée le 19/11/2026) ─────────────
+      // Module pur partagé et testé : ./sale_financials.ts
+      // (sale_financials.test.ts, `deno test`). Le serveur reste l'AUTORITÉ
+      // FINALE sur les montants ; le client Flutter applique la même règle
+      // via calculations.dart. Aucune formule dupliquée dans le handler.
+      const finInputs: SaleItemInput[] = [];
       for (const it of items) {
         const med = medMap.get(it.medication_id);
         if (!med) {
@@ -6192,92 +6195,41 @@ Deno.serve(async (req) => {
             400,
           );
         }
-        const qty = Number(it.quantity ?? 0);
-        const unitPrice = Number(it.unit_price ?? med.price_sale ?? 0);
-        const discountPct = Number(it.discount ?? 0);
-        if (qty <= 0) continue;
-        // RÈGLE VALIDÉE 19/11/2026 : PPV = prix TTC. La remise s'applique au
-        // TTC, puis la TVA est extraite de la base taxable après remise, au
-        // taux propre du produit. Aucune TVA ajoutée, aucun taux unique.
-        const grossTtc = unitPrice * qty;
-        const discountAmt = grossTtc * (Math.min(100, Math.max(0, discountPct)) / 100);
-        const netTtc = round2(grossTtc - discountAmt);
-        const tvaRate = defaultTvaFor(med);
-        const cost = Number(med.price_purchase ?? 0) * qty;
-        subtotal += netTtc;
-        discountTotal += discountAmt;
-        costTotal += cost;
-        lineCount += qty;
-        vatLines.push({ netTtc, tvaRate });
-        rows.push({
-          medication_id: med.id,
-          lot_id: lotByMed.get(med.id) ?? null,
-          quantity: qty,
-          unit_price: unitPrice,
-          cost_price: Number(med.price_purchase ?? 0),
-          tva_rate: tvaRate,
-          discount: discountPct,
-          line_total: netTtc,
+        finInputs.push({
+          medicationId: med.id,
+          quantity: Number(it.quantity ?? 0),
+          unitPrice: Number(it.unit_price ?? med.price_sale ?? 0),
+          discountPct: Number(it.discount ?? 0),
+          tvaRate: defaultTvaFor(med),
+          unitCost: Number(med.price_purchase ?? 0),
         });
       }
-      if (rows.length === 0) {
+      const fin = computeSaleFinancials(finInputs, rawGlobalDiscPct, rawGlobalDiscAmt);
+      if (fin.rows.length === 0) {
         return json({ error: { code: "VALIDATION", message: "Aucun article valide" } }, 400);
       }
-      // Remise globale : assise sur le TTC net après remises de ligne,
-      // plafonnée au TTC (jamais subtotal + TVA).
-      let globalDiscount = 0;
-      if (rawGlobalDiscPct > 0) {
-        globalDiscount = subtotal * (rawGlobalDiscPct / 100);
-      } else if (rawGlobalDiscAmt > 0) {
-        globalDiscount = rawGlobalDiscAmt;
-      }
-      globalDiscount = round2(Math.min(globalDiscount, subtotal));
-      const netAfterGlobal = round2(subtotal - globalDiscount);
-      // TVA incluse recalculée APRÈS remise globale, répartie au prorata
-      // de chaque ligne, avec le taux de cette ligne.
-      if (netAfterGlobal > 0 && subtotal > 0) {
-        for (const l of vatLines) {
-          if (l.netTtc <= 0) continue;
-          const share = (l.netTtc / subtotal) * netAfterGlobal;
-          taxTotal += includedVat(share, l.tvaRate);
-        }
-        taxTotal = round2(taxTotal);
-      }
-      // Le montant à payer est le TTC net : c'est aussi le montant encaissé.
-      const total = netAfterGlobal;
-      const discountTotalAll = round2(discountTotal + globalDiscount);
-      const paidAmount =
-        payments.reduce((s: number, p: any) => s + Number(p.amount ?? 0), 0);
-      const changeAmount = Math.max(0, paidAmount - total);
-      const paymentMethod = payments[0]?.method ?? "cash";
-      /* Validation du paiement (fix 15/10) : une vente comptée (pos, cash,
-         online) ne peut être acceptée pour moins que son total TTC — avant
-         ce contrôle un sous-paiement silencieux passait (35 encaissés pour
-         42 dus, le reste en « monnaie » nulle). Les ventes à crédit (solde
-         facturé) et les réservations (acompte) sont exemptées à dessein.
-         Tolérance d'arrondi identique au client Flutter (+0.009). */
-      for (const p of payments) {
-        const amt = Number(p.amount ?? 0);
-        if (!Number.isFinite(amt) || amt < 0) {
-          return json(
-            { error: { code: "VALIDATION", message: "Montant de paiement invalide (>= 0 attendu)" } },
-            400,
-          );
-        }
-      }
-      if (
-        ["pos", "cash", "online"].includes(saleType) &&
-        paidAmount + 0.009 < total
-      ) {
-        return json(
-          {
-            error: {
-              code: "PAYMENT_INSUFFISANT",
-              message: `Montant encaissé (${paidAmount.toFixed(2)}) inférieur au total TTC (${total.toFixed(2)})`,
-            },
-          },
-          400,
-        );
+      const rows: any[] = fin.rows.map((r) => ({
+        ...r,
+        lot_id: lotByMed.get(r.medication_id) ?? null,
+      }));
+      const subtotal = fin.subtotal;
+      const taxTotal = fin.taxTotal;
+      const costTotal = fin.costTotal;
+      const lineCount = fin.lineCount;
+      const total = fin.total;
+      const discountTotalAll = fin.discountTotalAll;
+      const payOutcome = computePaymentOutcome(payments, saleType, total);
+      const paidAmount = payOutcome.paidAmount;
+      const changeAmount = payOutcome.changeAmount;
+      const paymentMethod = payOutcome.paymentMethod;
+      // Validation du paiement (fix 15/10) : une vente comptée (pos, cash,
+      // online) est refusée si le montant encaissé est inférieur au total TTC
+      // (tolérance d'arrondi +0.009 identique au client Flutter) ; les ventes
+      // à crédit (solde facturé) et les réservations (acompte) sont exemptées.
+      // Logique extraite dans computePaymentOutcome (sale_financials.ts) et
+      // couverte par sale_financials.test.ts.
+      if (!payOutcome.ok && payOutcome.error) {
+        return json({ error: payOutcome.error }, 400);
       }
 
       // Numéro de vente séquentiel atomique par pharmacie (FN next_number,
@@ -6315,15 +6267,7 @@ Deno.serve(async (req) => {
           .eq("client_sale_id", clientSaleId)
           .maybeSingle();
         if (existingSale) {
-          return json({
-            data: {
-              id: existingSale.id,
-              number: existingSale.number,
-              total: existingSale.total,
-              lineCount,
-              duplicate: true,
-            },
-          });
+          return json(buildDuplicateSaleResponse(existingSale, lineCount));
         }
       }
 
@@ -6396,14 +6340,28 @@ Deno.serve(async (req) => {
         return json({ error: { code, message: reason } }, httpStatus);
       };
       for (const r of rows) {
+        // line_total n'est PAS envoyé : en production la colonne
+        // sale_items.line_total est GENERATED ALWAYS (formule ancienne avec
+        // TVA, créée hors dépôt — audit P0-TTC du 20/12) ; tout INSERT
+        // explicite y serait rejeté par PostgreSQL (428C9). L'alignement TTC
+        // de cette colonne fait l'objet d'une migration séparée
+        // (fn_sale_item_line_total_ttc), à appliquer après autorisation.
+        // Avant la migration, la colonne GENERATED continue de renseigner
+        // line_total (convention ancienne) ; après, le trigger TTC lecalcule
+        // en TTC net — dans les deux cas l'Edge n'a rien à envoyer.
         const { error: itemErr } = await sb.from("sale_items").insert({
           pharmacy_id: pid,
           sale_id: sale.id,
-          ...r,
+          medication_id: r.medication_id,
+          lot_id: r.lot_id,
+          quantity: r.quantity,
+          unit_price: r.unit_price,
+          cost_price: r.cost_price,
+          tva_rate: r.tva_rate,
+          discount: r.discount,
           unit_cost: Number(r.cost_price ?? 0),
           discount_percent: Number(r.discount ?? 0),
           tax_rate: Number(r.tva_rate ?? 0),
-          line_total: Number(r.line_total ?? 0),
         });
         if (itemErr) {
           console.error("[sales] sale_items error:", itemErr.message);
@@ -6458,10 +6416,21 @@ Deno.serve(async (req) => {
           (s: number, r: any) => s + Number(r.line_total ?? 0),
           0,
         );
-        const edgeLineSum = subtotal + taxTotal;
-        if (Math.abs(dbLineSum - edgeLineSum) > 0.011) {
+        /* Deux conventions coexistent pendant la migration sale_items.line_total :
+           · ancienne (colonne GENERATED actuelle, hors dépôt) : line_total inclut
+             la TVA → somme attendue = subtotal + taxTotal ;
+           · TTC (après migration fn_sale_item_line_total_ttc) : line_total = TTC
+             net → somme attendue = subtotal.
+           On ne signale une vraie régression que si la somme DB ne correspond
+           À AUCUNE des deux conventions. */
+        const edgeLineSumHt = subtotal + taxTotal;
+        const edgeLineSumTtc = subtotal;
+        if (
+          Math.abs(dbLineSum - edgeLineSumHt) > 0.011 &&
+          Math.abs(dbLineSum - edgeLineSumTtc) > 0.011
+        ) {
           console.warn(
-            `[sales] TVA_DIVERGENCE sale=${sale.id} edge=${edgeLineSum.toFixed(2)} db=${dbLineSum.toFixed(2)} — divergence inattendue (trigger trg_sale_item_tax_from_product actif)`,
+            `[sales] TVA_DIVERGENCE sale=${sale.id} edge_ttc=${edgeLineSumTtc.toFixed(2)} edge_ht=${edgeLineSumHt.toFixed(2)} db=${dbLineSum.toFixed(2)} — divergence inattendue (aucune des deux conventions : trigger trg_sale_item_tax_from_product / fn_sale_item_line_total_ttc à vérifier)`,
           );
         }
       } catch (_) {

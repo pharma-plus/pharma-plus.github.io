@@ -8,6 +8,7 @@ import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/strings.dart';
+import '../utils/calculations.dart';
 import '../utils/format.dart';
 
 /// ============================================================
@@ -83,14 +84,29 @@ class ReceiptPdf {
     final logo = await _loadLogo();
     final fmt = ReceiptPrefs.format(width);
 
-    final subtotal =
-        lines.fold<double>(0, (s, l) => s + l.unitPrice * l.quantity);
-    final tva = lines.fold<double>(
-        0, (s, l) => s + l.unitPrice * l.quantity * (l.tvaRate / 100));
-    final discount = globalDiscountAmount > 0
-        ? globalDiscountAmount
-        : subtotal * (globalDiscountPercent / 100);
-    final total = subtotal + tva - discount;
+    // Totaux : MÊME moteur que le POS (calculations.dart — règle TTC validée
+    // le 19/11/2026). Aucune formule financière dupliquée dans le ticket :
+    // PPV = TTC, remises sur le TTC, TVA incluse extraite après remise,
+    // total = TTC net encaissable.
+    final saleLines = lines
+        .map((l) => SaleLine(
+              unitPrice: l.unitPrice,
+              quantity: l.quantity,
+              tvaRate: l.tvaRate / 100, // % → fraction (helper central)
+              discountPercent: l.discountPercent,
+            ))
+        .toList();
+    final totals = calculateSaleTotal(
+      saleLines,
+      discountValue: globalDiscountPercent > 0
+          ? globalDiscountPercent
+          : globalDiscountAmount,
+      discountIsPercent: globalDiscountPercent > 0,
+    );
+    final subtotal = totals.subtotal; // Σ brut TTC (sémantique inchangée)
+    final tva = totals.tva; // TVA incluse après remises
+    final discount = totals.discount; // remises de ligne + remise globale
+    final total = totals.total; // TTC net réellement encaissable
 
     final doc = pw.Document(title: 'PHARMA+ — Ticket de caisse');
     doc.addPage(
@@ -119,17 +135,19 @@ class ReceiptPdf {
               ],
             ),
             pw.Divider(height: 6),
-            for (final l in lines)
+            for (var i = 0; i < lines.length; i++)
               pw.Padding(
                 padding: const pw.EdgeInsets.symmetric(vertical: 2),
                 child: pw.Row(
                   children: [
                     pw.Expanded(
-                        child:
-                            pw.Text(l.name, style: pw.TextStyle(fontSize: 8))),
-                    pw.Text(l.quantity.toStringAsFixed(0),
+                        child: pw.Text(lines[i].name,
+                            style: pw.TextStyle(fontSize: 8))),
+                    pw.Text(lines[i].quantity.toStringAsFixed(0),
                         style: pw.TextStyle(fontSize: 8)),
-                    pw.Text(Fmt.money(l.unitPrice * l.quantity),
+                    // Montant de ligne = TTC net après remise de ligne
+                    // (somme des lignes − remise globale = total imprimé).
+                    pw.Text(Fmt.money(saleLines[i].lineNet),
                         style: pw.TextStyle(fontSize: 8)),
                   ],
                 ),
@@ -273,10 +291,15 @@ class CartLineLike {
   final double quantity;
   final double unitPrice;
   final double tvaRate;
+
+  /// Remise de ligne en POURCENT (0 si aucune). Conservée pour que le
+  /// ticket applique exactement les mêmes remises que le panier.
+  final double discountPercent;
   const CartLineLike({
     required this.name,
     required this.quantity,
     required this.unitPrice,
     this.tvaRate = 0,
+    this.discountPercent = 0,
   });
 }
