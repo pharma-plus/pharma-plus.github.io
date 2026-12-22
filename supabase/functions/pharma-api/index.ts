@@ -8,18 +8,40 @@ import {
   validatePrice,
 } from "./sale_financials.ts";
 
-const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
+const ALLOWED_ORIGINS = new Set([
+  "https://pharma-plus.github.io",
+  "http://localhost:3000",
+  "http://localhost:8080",
+]);
+
+const corsBaseHeaders: Record<string, string> = {
+  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type, accept, x-pharmacy-id",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 };
 
+let currentRequestOrigin: string | null = null;
+
+function corsOriginHeader(origin: string | null): string | undefined {
+  if (origin && ALLOWED_ORIGINS.has(origin)) return origin;
+  return undefined;
+}
+
+function corsHeadersWithOrigin(origin: string | null): Record<string, string> {
+  const headers: Record<string, string> = { ...corsBaseHeaders };
+  const o = corsOriginHeader(origin);
+  if (o) headers["Access-Control-Allow-Origin"] = o;
+  return headers;
+}
+
 function json(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
-  });
+  const headers: Record<string, string> = {
+    ...corsBaseHeaders,
+    "Content-Type": "application/json",
+  };
+  const origin = corsOriginHeader(currentRequestOrigin);
+  if (origin) headers["Access-Control-Allow-Origin"] = origin;
+  return new Response(JSON.stringify(data), { status, headers });
 }
 
 function b64urlDecode(s: string) {
@@ -1524,13 +1546,14 @@ async function proxyToTable(
 
   return new Response(text, {
     status: res.status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
+    headers: { ...corsHeadersWithOrigin(currentRequestOrigin), "Content-Type": "application/json" },
   });
 }
 
 Deno.serve(async (req) => {
+  currentRequestOrigin = req.headers.get("origin");
   if (req.method === "OPTIONS")
-    return new Response(null, { headers: corsHeaders });
+    return new Response(null, { headers: corsHeadersWithOrigin(currentRequestOrigin) });
   const traceId =
     req.headers.get("x-request-id") ||
     req.headers.get("sb-request-id") ||
