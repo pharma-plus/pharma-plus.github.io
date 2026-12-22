@@ -8382,6 +8382,7 @@ Deno.serve(async (req) => {
     "superadmin/revenue-trend",
     "superadmin/top-pharmacies",
     "superadmin/recent-payments",
+    "licenses",
   ];
   // Also accept dashboard- prefixed paths (frontend compatibility)
   const isSuperadminPath = superadminPaths.some(
