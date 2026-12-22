@@ -1274,6 +1274,62 @@ async function proxyToTable(
     } else if (k === "pathologie" && table === "medications") {
       pathologieFilter = v.trim();
     } else if (reserved.has(k)) {
+      // A11 : assainir les paramètres réservés du proxy (injection de colonnes /
+      // contournement de l'isolation tenant). select=* ou relations imbriquées
+      // exposeraient des colonnes sensibles ; or/and pourraient contourner le
+      // filtre pharmacy_id force plus bas.
+      if (k === "select") {
+        if (v.includes("(")) {
+          return json(
+            {
+              error: {
+                code: "VALIDATION",
+                message: "select invalide : relations imbriquees interdites",
+              },
+            },
+            400,
+          );
+        }
+        if (v.split(",").some((c) => c.trim() === "*")) {
+          return json(
+            {
+              error: {
+                code: "VALIDATION",
+                message: "select invalide : '*' interdit",
+              },
+            },
+            400,
+          );
+        }
+      }
+      if (k === "or" || k === "and") {
+        return json(
+          {
+            error: {
+              code: "VALIDATION",
+              message: `Parametre ${k} interdit`,
+            },
+          },
+          400,
+        );
+      }
+      if (k === "order") {
+        if (
+          !/^[a-zA-Z_][a-zA-Z0-9_]*(\s+(asc|desc))?(,\s*[a-zA-Z_][a-zA-Z0-9_]*(\s+(asc|desc))?)*$/i.test(
+            v,
+          )
+        ) {
+          return json(
+            {
+              error: {
+                code: "VALIDATION",
+                message: "order invalide : colonnes simples uniquement",
+              },
+            },
+            400,
+          );
+        }
+      }
       targetUrl.searchParams.set(k, v);
     } else if (v === "true" || v === "false" || v === "null") {
       targetUrl.searchParams.set(k, `eq.${v}`);
