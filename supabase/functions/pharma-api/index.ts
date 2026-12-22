@@ -4900,7 +4900,12 @@ Deno.serve(async (req) => {
      =========================================================== */
   if (/^notifications\/[^/]+\/read$/.test(path) && req.method === "POST") {
     const nId = path.split("/")[1];
-    const { error } = await sb.from("notifications").update({ is_read: true }).eq("id", nId);
+    // A21 : filtre pharmacie obligatoire pour l'isolation tenant
+    const { error } = await sb
+      .from("notifications")
+      .update({ is_read: true })
+      .eq("id", nId)
+      .eq("pharmacy_id", pid);
     if (error) return json({ error: { message: error.message } }, 400);
     return json({ data: { success: true } });
   }
