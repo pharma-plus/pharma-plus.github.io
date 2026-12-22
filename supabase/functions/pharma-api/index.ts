@@ -5,6 +5,7 @@ import {
   computePaymentOutcome,
   computeSaleFinancials,
   type SaleItemInput,
+  validatePrice,
 } from "./sale_financials.ts";
 
 const corsHeaders: Record<string, string> = {
@@ -6195,10 +6196,15 @@ Deno.serve(async (req) => {
             400,
           );
         }
+        // P1 A04 : le prix de vente est l'AUTORITE du catalogue, pas du client.
+        const priceCheck = validatePrice(it.unit_price, med.price_sale, med.name);
+        if (!priceCheck.ok) {
+          return json({ error: { code: priceCheck.code, message: priceCheck.message } }, 400);
+        }
         finInputs.push({
           medicationId: med.id,
           quantity: Number(it.quantity ?? 0),
-          unitPrice: Number(it.unit_price ?? med.price_sale ?? 0),
+          unitPrice: Number(med.price_sale ?? 0),
           discountPct: Number(it.discount ?? 0),
           tvaRate: defaultTvaFor(med),
           unitCost: Number(med.price_purchase ?? 0),

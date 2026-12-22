@@ -199,6 +199,32 @@ export function computePaymentOutcome(
 /** Réponse idempotente hors-ligne : quand le clientSaleId existe déjà, la
  *  vente EXISTANTE est renvoyée (duplicate: true) SANS aucune nouvelle
  *  transaction — jamais de double vente sur rejeu réseau. */
+/**
+ * Valide que le prix envoye par le client correspond au prix catalogue
+ * (regle A04 : le prix de vente est l'AUTORITE du catalogue, pas du client).
+ *
+ * Retourne un objet { ok: true } si le prix client est absent, nul, ou
+ * differ du prix catalogue de moins de 0,01 MAD (tolerance arrondi).
+ * Retourne { ok: false, code, message } si divergence significative.
+ */
+export function validatePrice(
+  clientPrice: number | undefined | null,
+  catalogPrice: number | undefined | null,
+  medicationName: string,
+): { ok: true } | { ok: false; code: string; message: string } {
+  const cat = Number(catalogPrice ?? 0);
+  const cli = Number(clientPrice ?? 0);
+  if (!Number.isFinite(cli) || cli <= 0) return { ok: true };
+  if (Math.abs(cli - cat) > 0.01) {
+    return {
+      ok: false,
+      code: "PRICE_MISMATCH",
+      message: `Prix incoherent pour ${medicationName}: catalogue ${cat} MAD, client ${cli} MAD`,
+    };
+  }
+  return { ok: true };
+}
+
 export function buildDuplicateSaleResponse(
   existingSale: { id: unknown; number: unknown; total: unknown },
   lineCount: number,

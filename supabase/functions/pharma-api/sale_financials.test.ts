@@ -14,6 +14,7 @@ import {
   includedVat,
   round2,
   type SaleItemInput,
+  validatePrice,
 } from "./sale_financials.ts";
 
 const item = (
@@ -264,4 +265,51 @@ Deno.test("percent global prime sur amount (priorité identique au frontend)", (
   const f = computeSaleFinancials([item({ unitPrice: 100, tvaRate: 20 })], 10, 50);
   assertEquals(f.globalDiscount, 10, "percent>0 → 10% de 100 = 10 (pas 50)");
   assertEquals(f.total, 90);
+});
+
+// A04 : validation du prix de vente contre le catalogue
+Deno.test("prix client = prix catalogue -> ok", () => {
+  const r = validatePrice(100, 100, "Paracetamol");
+  assertEquals(r, { ok: true });
+});
+
+Deno.test("prix client absent (undefined) -> ok (catalogue utilise)", () => {
+  const r = validatePrice(undefined, 100, "Paracetamol");
+  assertEquals(r, { ok: true });
+});
+
+Deno.test("prix client nul (null) -> ok (catalogue utilise)", () => {
+  const r = validatePrice(null, 100, "Paracetamol");
+  assertEquals(r, { ok: true });
+});
+
+Deno.test("prix client = 0 -> ok (catalogue utilise)", () => {
+  const r = validatePrice(0, 100, "Paracetamol");
+  assertEquals(r, { ok: true });
+});
+
+Deno.test("prix client differe de 0.01 MAD (tolerance) -> ok", () => {
+  const r = validatePrice(100.005, 100, "Paracetamol");
+  assertEquals(r, { ok: true });
+});
+
+Deno.test("prix client = 0.01 sur catalogue 100 -> PRICE_MISMATCH", () => {
+  const r = validatePrice(0.01, 100, "Paracetamol") as { ok: false; code: string; message: string };
+  assertEquals(r.ok, false);
+  assertEquals(r.code, "PRICE_MISMATCH");
+  assert(r.message.includes("Paracetamol"));
+  assert(r.message.includes("100"));
+  assert(r.message.includes("0.01"));
+});
+
+Deno.test("prix client = 50 sur catalogue 100 -> PRICE_MISMATCH", () => {
+  const r = validatePrice(50, 100, "Paracetamol") as { ok: false; code: string; message: string };
+  assertEquals(r.ok, false);
+  assertEquals(r.code, "PRICE_MISMATCH");
+});
+
+Deno.test("prix client superieur au catalogue -> PRICE_MISMATCH", () => {
+  const r = validatePrice(150, 100, "Paracetamol") as { ok: false; code: string; message: string };
+  assertEquals(r.ok, false);
+  assertEquals(r.code, "PRICE_MISMATCH");
 });
