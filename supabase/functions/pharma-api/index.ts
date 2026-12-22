@@ -526,6 +526,14 @@ const ROUTE_MODULE: Record<string, string> = {
   "support/tickets": "support",
   backups: "backups",
   "cash-sessions": "cashier",
+  /* A03 : routes de donnees sensibles hors matrice RBAC.
+     Mappes sur leurs modules pour exiger dashboard:view / reports:view /
+     ai:view / sync:view selon la methode HTTP. Les permissions existent
+     deja en base (verifie 22/12/2026). */
+  dashboard: "dashboard",
+  reports: "reports",
+  ai: "ai",
+  sync: "sync",
 };
 /* Prefixes triés longueur decroissante : "purchases/orders" avant
    "purchases", "catalog/medications" avant "catalog/...". */
