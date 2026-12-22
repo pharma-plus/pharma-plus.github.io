@@ -1550,6 +1550,69 @@ async function proxyToTable(
   });
 }
 
+/* A20 : rate-limiting par IP+route sur les endpoints sensibles.
+   Fenetre fixe de 60 secondes, compteur stocke en base (service_role).
+   Retourne une Response 429 si la limite est depassee, null sinon (fail-open). */
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_HITS = 30;
+const RATE_LIMIT_SENSITIVE_PATHS: string[] = [
+  "/auth/login", "/auth/verify-2fa", "/verify-2fa",
+  "/reports", "/sync", "/notifications",
+];
+
+function clientIp(req: Request): string {
+  const xff = req.headers.get("x-forwarded-for");
+  if (xff) return xff.split(",")[0].trim();
+  const cf = req.headers.get("cf-connecting-ip");
+  if (cf) return cf;
+  return "unknown";
+}
+
+function isRateLimitedPath(path: string): boolean {
+  return RATE_LIMIT_SENSITIVE_PATHS.some((p) => path === p || path.startsWith(p + "/"));
+}
+
+async function enforceRateLimit(
+  sb: any,
+  req: Request,
+  path: string,
+): Promise<Response | null> {
+  if (!isRateLimitedPath(path)) return null;
+  const ip = clientIp(req);
+  const key = `${ip}:${path}`;
+  const now = Date.now();
+  const windowStart = new Date(now - (now % RATE_LIMIT_WINDOW_MS)).toISOString();
+  // Lecture du compteur actuel pour cette fenetre
+  const { data: existing, error: selErr } = await sb
+    .from("api_rate_limits")
+    .select("hits, window_start")
+    .eq("key", key)
+    .maybeSingle();
+  if (selErr) return null; // fail-open en cas d'erreur DB
+  let hits = 0;
+  if (existing && existing.window_start === windowStart) {
+    hits = Number(existing.hits) + 1;
+  }
+  if (hits > RATE_LIMIT_MAX_HITS) {
+    return json(
+      {
+        error: {
+          code: "RATE_LIMITED",
+          message: "Trop de requetes. Veuillez reessayer plus tard.",
+        },
+      },
+      429,
+    );
+  }
+  // Upsert atomique (insert ou mise a jour du compteur)
+  const { error: upsErr } = await sb.from("api_rate_limits").upsert(
+    { key, hits, window_start: windowStart, updated_at: new Date().toISOString() },
+    { onConflict: "key" },
+  );
+  if (upsErr) return null; // fail-open
+  return null;
+}
+
 Deno.serve(async (req) => {
   currentRequestOrigin = req.headers.get("origin");
   if (req.method === "OPTIONS")
@@ -1622,6 +1685,12 @@ Deno.serve(async (req) => {
   const sbAuth = createClient(supabaseUrl, anonKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  // A20 : rate-limiting sur les routes sensibles (fail-open en cas d'erreur DB)
+  const urlPath = new URL(req.url).pathname.replace(/^\/\/+/, "");
+  if (req.method !== "OPTIONS") {
+    const rl = await enforceRateLimit(sb, req, urlPath);
+    if (rl) return rl;
+  }
 
   /* ===========================================================
      SESSION ACTIVE + RBAC GLOBAL — toute route de donnees
