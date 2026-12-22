@@ -2733,7 +2733,12 @@ class _PosPageState extends State<PosPage> {
   // ── Totaux ──
   /// Source unique : le montant affiché est le montant encaissé et le montant
   /// que l'Edge enregistrera (TVA incluse recalculée après remise).
-  SaleTotals get _totals => _cart.totals;
+  SaleTotals get _totals => SaleTotals(
+    subtotal: _cart.subtotal,
+    discount: _cart.globalDiscount,
+    tva: _cart.tvaTotal,
+    total: _cart.total,
+  );
 }
 
 // ════════════════════════════════════════

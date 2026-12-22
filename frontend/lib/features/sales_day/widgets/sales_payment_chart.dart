@@ -16,11 +16,13 @@ import 'sales_design_system.dart';
 class SalesPaymentChart extends StatelessWidget {
   final List<SalesPaymentSlice> slices;
   final String title;
+  final bool unavailable;
 
   const SalesPaymentChart({
     super.key,
     required this.slices,
     this.title = 'Répartition des paiements',
+    this.unavailable = false,
   });
 
   static const List<Color> _palette = [

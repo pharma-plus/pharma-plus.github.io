@@ -17,12 +17,24 @@ class SalesKpiSection extends StatelessWidget {
   final SalesDayKpis kpis;
   final double? grossDeltaPct;
   final double? countDeltaPct;
+  final int? productsSold;
+  final String? grossProfitLabel;
+  final String? marginLabel;
+  final bool? dataUnavailable;
+  final bool? productsUnavailable;
+  final void Function(String)? onNavigate;
 
   const SalesKpiSection({
     super.key,
     required this.kpis,
     required this.grossDeltaPct,
     required this.countDeltaPct,
+    this.productsSold,
+    this.grossProfitLabel,
+    this.marginLabel,
+    this.dataUnavailable,
+    this.productsUnavailable,
+    this.onNavigate,
   });
 
   @override
@@ -91,18 +103,69 @@ class SalesKpiSection extends StatelessWidget {
       ];
 
       const gap = 12.0;
-      return GridView.builder(
-        padding: EdgeInsets.zero,
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: cross,
-          mainAxisSpacing: gap,
-          crossAxisSpacing: gap,
-          childAspectRatio: _ratio(cross),
-        ),
-        itemCount: cards.length,
-        itemBuilder: (_, i) => cards[i],
+      final extra = <Widget>[];
+      if (productsSold != null) {
+        extra.add(SalesKpiCard(
+          title: 'PRODUITS VENDUS',
+          value: '$productsSold',
+          unit: 'articles',
+          icon: Icons.inventory_outlined,
+          accent: AppColors.cardBlue,
+        ));
+      }
+      if (grossProfitLabel != null) {
+        extra.add(SalesKpiCard(
+          title: 'MARGE BRUTE',
+          value: grossProfitLabel!,
+          unit: '',
+          icon: Icons.trending_up,
+          accent: AppColors.sageGreenInk,
+        ));
+      }
+      if (marginLabel != null) {
+        extra.add(SalesKpiCard(
+          title: 'MARGE %',
+          value: marginLabel!,
+          unit: '',
+          icon: Icons.percent,
+          accent: AppColors.cardPurple,
+        ));
+      }
+      if (dataUnavailable == true || productsUnavailable == true) {
+        extra.add(SalesKpiCard(
+          title: 'DONNÉES',
+          value: (dataUnavailable == true) ? 'Indisponibles' : 'Partielles',
+          unit: '',
+          icon: Icons.error_outline,
+          accent: AppColors.pharmaDanger,
+        ));
+      }
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GridView.builder(
+            padding: EdgeInsets.zero,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: cross,
+              mainAxisSpacing: gap,
+              crossAxisSpacing: gap,
+              childAspectRatio: _ratio(cross),
+            ),
+            itemCount: cards.length,
+            itemBuilder: (_, i) => cards[i],
+          ),
+          if (extra.isNotEmpty) ...[
+            const SizedBox(height: gap),
+            Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: extra,
+            ),
+          ],
+        ],
       );
     });
   }

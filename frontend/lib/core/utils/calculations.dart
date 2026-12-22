@@ -81,9 +81,10 @@ double _includedTva(double net, List<SaleLine> lines, double subtotal) {
   for (final l in lines) {
     if (l.tvaRate <= 0) continue;
     final netLine = l.lineTotal / subtotal * net;
-    tva += netLine - netLine / (1 + l.tvaRate);
+    final lineVat = netLine - netLine / (1 + l.tvaRate);
+    tva += (lineVat * 100).round() / 100;
   }
-  return tva;
+  return (tva * 100).round() / 100;
 }
 
 /// Convention POS / moteur de ventes : prix saisis HORS taxes, la TVA
@@ -91,31 +92,15 @@ double _includedTva(double net, List<SaleLine> lines, double subtotal) {
 /// que l'encart POS du dashboard affiche EXACTEMENT les mêmes montants
 /// que le POS complet et que la vente enregistrée.
 /// La remise globale est appliquée AVANT TVA (sur la base HT), alignée backend.
+
+/// Délègue à calculateSaleTotal pour garantir l’absence de divergence
 SaleTotals calculateSaleTotalExcl(
   List<SaleLine> lines, {
-  double discountValue = 0,
-  bool discountIsPercent = false,
-}) {
-  final subtotal =
-      lines.fold<double>(0, (s, l) => s + l.unitPrice * l.quantity);
-  final discount =
-      calculateDiscount(subtotal, discountValue, isPercent: discountIsPercent);
-  final net = subtotal - discount;
-  // Garde division par zéro : panier vide ou lignes à prix nul.
-  final tva = subtotal <= 0
-      ? 0.0
-      : lines.fold<double>(0, (s, l) {
-          if (l.tvaRate <= 0) return s;
-          final netLine = l.unitPrice * l.quantity / subtotal * net;
-          return s + netLine * l.tvaRate;
-        });
-  return SaleTotals(
-    subtotal: subtotal,
-    discount: discount,
-    tva: tva,
-    total: net + tva,
-  );
-}
+    double discountValue = 0,
+    bool discountIsPercent = false,
+  }) =>
+    calculateSaleTotal(lines,
+        discountValue: discountValue, discountIsPercent: discountIsPercent);
 
 /// Bénéfice = ventes − coûts d'achat (par ligne : (prix vente − coût) × qté).
 double calculateProfit({

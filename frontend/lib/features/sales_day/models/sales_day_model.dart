@@ -57,6 +57,7 @@ class SalesDayKpis {
   final double grossRevenue;
 
   /// 2. CA net HT : Σ (subtotal − discount_total).
+  /// 2. CA HT : Σ (total − tax_total) — TVA extraite du TTC.
   final double netRevenue;
 
   /// TVA facturée Σ tax_total (info de cohérence, brut = net + TVA).
