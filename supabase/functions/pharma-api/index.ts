@@ -274,7 +274,7 @@ async function enrichProfile(sb: any, profile: any): Promise<any> {
    silencieusement sans trace d'audit. */
 async function _logAction(
   sb: any,
-  pharmacyId: string,
+  pharmacyId: string | null,
   {
     action,
     module,
@@ -343,8 +343,11 @@ const PUBLIC_PATHS = new Set([
 const DEFAULT_PHARMACY_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 /* Version unique de la fonction (routes /health et /). La version
    deploiee (2.1.0) ne porte pas les corrections de ce depot : le
-   bump marque l'ecart jusqu'au prochain deploiement autorise. */
-const EDGE_VERSION = "2.5.9";
+   bump marque l'ecart jusqu'au prochain deploiement autorise.
+   2.6.0 : fondation Super Admin SaaS — securisation des routes
+   /licenses (etait accessible a tout authentifie, anomalie A02-P1)
+   + audit des changements de statut/renewal de licence. */
+const EDGE_VERSION = "2.6.0";
 
 function publicPharmacyId(req: Request): string {
   const hdr = req.headers.get("x-pharmacy-id");
@@ -9245,11 +9248,30 @@ Deno.serve(async (req) => {
   }
 
   /* ===========================================================
-     LICENCES — gestion des abonnements BASIC/GOLD
+     LICENCES — gestion des abonnements (Super Admin uniquement)
      Table 'licenses' : lecture/écriture avec gestion d'erreur si
      la table n'existe pas encore.
+
+     SECURITE (fix anomalie A02-P1, 2026-12-23, mission Super Admin
+     SaaS) : ces routes n'etaient protegeees par AUCUN controle — tout
+     utilisateur authentifie d'une pharmacie pouvait lire, creer,
+     changer le statut ou renouveler les licences de TOUS les tenants.
+     Desormais reservees au super administrateur (verification DB :
+     profil actif + is_super_admin), comme les autres routes
+     superadminPaths.
      =========================================================== */
   if (path === "licenses" || path === "/licenses") {
+    const saLic = await requireSuperAdmin(sb, req);
+    if (!saLic.allowed)
+      return json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: "Accès réservé au super administrateur",
+          },
+        },
+        403,
+      );
     if (req.method === "GET") {
       try {
         const { data, error } = await sb
@@ -9287,12 +9309,29 @@ Deno.serve(async (req) => {
 
   if (path.startsWith("licenses/") && path.endsWith("/status")) {
     // POST /licenses/{id}/status — changement de statut d'une licence
+    // (Super Admin uniquement — fix sécurité A02-P1 ; audité dans audit_logs)
     if (req.method !== "POST")
       return json({ error: { code: "METHOD_NOT_ALLOWED" } }, 405);
+    const saLicStatus = await requireSuperAdmin(sb, req);
+    if (!saLicStatus.allowed)
+      return json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: "Accès réservé au super administrateur",
+          },
+        },
+        403,
+      );
     const parts = path.split("/");
     const licenseId = parts[parts.length - 2];
     try {
       const body = await req.json().catch(() => ({}));
+      const { data: prev } = await sb
+        .from("licenses")
+        .select("id, pharmacy_id, status")
+        .eq("id", licenseId)
+        .maybeSingle();
       const { data, error } = await sb
         .from("licenses")
         .update({ status: body.status })
@@ -9300,6 +9339,20 @@ Deno.serve(async (req) => {
         .select()
         .single();
       if (error) throw error;
+      await _logAction(
+        sb,
+        data?.pharmacy_id ?? prev?.pharmacy_id ?? null,
+        {
+          action: "license_status_change",
+          module: "licenses",
+          entityId: licenseId,
+          entity: "license",
+          performedBy: saLicStatus.userId,
+          oldValues: prev ? { status: prev.status } : null,
+          newValues: { status: body.status },
+          req,
+        },
+      );
       return json({ data });
     } catch (e) {
       return json(
@@ -9311,18 +9364,54 @@ Deno.serve(async (req) => {
 
   if (path.startsWith("licenses/") && path.endsWith("/renew")) {
     // POST /licenses/{id}/renew — renouvellement d'une licence
+    // (Super Admin uniquement — fix sécurité A02-P1 ; audité dans audit_logs.
+    //  L'extension réelle de expiry_date selon le plan est livrée à l'étape 10
+    //  de la mission Super Admin SaaS — calculs de dates dans saas.ts.)
     if (req.method !== "POST")
       return json({ error: { code: "METHOD_NOT_ALLOWED" } }, 405);
+    const saLicRenew = await requireSuperAdmin(sb, req);
+    if (!saLicRenew.allowed)
+      return json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: "Accès réservé au super administrateur",
+          },
+        },
+        403,
+      );
     const parts = path.split("/");
     const licenseId = parts[parts.length - 2];
     try {
+      const { data: prevRenew } = await sb
+        .from("licenses")
+        .select("id, pharmacy_id, status, expiry_date")
+        .eq("id", licenseId)
+        .maybeSingle();
+      const renewedAt = new Date().toISOString();
       const { data, error } = await sb
         .from("licenses")
-        .update({ status: "active", renewed_at: new Date().toISOString() })
+        .update({ status: "active", renewed_at: renewedAt })
         .eq("id", licenseId)
         .select()
         .single();
       if (error) throw error;
+      await _logAction(
+        sb,
+        data?.pharmacy_id ?? prevRenew?.pharmacy_id ?? null,
+        {
+          action: "license_renew",
+          module: "licenses",
+          entityId: licenseId,
+          entity: "license",
+          performedBy: saLicRenew.userId,
+          oldValues: prevRenew
+            ? { status: prevRenew.status, expiry_date: prevRenew.expiry_date }
+            : null,
+          newValues: { status: "active", renewed_at: renewedAt },
+          req,
+        },
+      );
       return json({ data });
     } catch (e) {
       return json(
