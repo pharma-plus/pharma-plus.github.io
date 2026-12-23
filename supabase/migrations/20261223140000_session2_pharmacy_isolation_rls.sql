@@ -95,6 +95,60 @@ BEGIN
   END IF;
 END $$;
 
+-- ============================================================================
+-- 4. Table public.roles : isolation par pharmacie (colonne directe)
+-- ============================================================================
+ALTER TABLE public.roles ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'roles'
+      AND policyname = 'roles_pharmacy_isolation'
+  ) THEN
+    CREATE POLICY "roles_pharmacy_isolation" ON public.roles
+      FOR ALL
+      TO authenticated
+      USING (
+        pharmacy_id = (
+          SELECT u2.pharmacy_id
+          FROM public.users u2
+          WHERE u2.id = auth.uid()
+        )
+      );
+  END IF;
+END $$;
+
+-- ============================================================================
+-- 5. Table public.role_permissions : isolation par pharmacie via jointure roles
+-- ============================================================================
+ALTER TABLE public.role_permissions ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'role_permissions'
+      AND policyname = 'role_permissions_pharmacy_isolation'
+  ) THEN
+    CREATE POLICY "role_permissions_pharmacy_isolation" ON public.role_permissions
+      FOR ALL
+      TO authenticated
+      USING (
+        role_id IN (
+          SELECT r.id
+          FROM public.roles r
+          WHERE r.pharmacy_id = (
+            SELECT u2.pharmacy_id
+            FROM public.users u2
+            WHERE u2.id = auth.uid()
+          )
+        )
+      );
+  END IF;
+END $$;
+
 COMMIT;
 
 -- ============================================================================
@@ -109,7 +163,7 @@ SELECT
   qual
 FROM pg_policies
 WHERE schemaname = 'public'
-  AND tablename IN ('users', 'user_sessions', 'audit_logs')
+  AND tablename IN ('users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions')
 ORDER BY tablename, policyname;
 
 -- ============================================================================
@@ -117,7 +171,11 @@ ORDER BY tablename, policyname;
 --   DROP POLICY "users_pharmacy_isolation" ON public.users;
 --   DROP POLICY "user_sessions_pharmacy_isolation" ON public.user_sessions;
 --   DROP POLICY "audit_logs_pharmacy_isolation" ON public.audit_logs;
+--   DROP POLICY "roles_pharmacy_isolation" ON public.roles;
+--   DROP POLICY "role_permissions_pharmacy_isolation" ON public.role_permissions;
 --   ALTER TABLE public.users DISABLE ROW LEVEL SECURITY;
 --   ALTER TABLE public.user_sessions DISABLE ROW LEVEL SECURITY;
 --   ALTER TABLE public.audit_logs DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE public.roles DISABLE ROW LEVEL SECURITY;
+--   ALTER TABLE public.role_permissions DISABLE ROW LEVEL SECURITY;
 -- ============================================================================

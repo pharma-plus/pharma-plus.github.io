@@ -86,6 +86,11 @@ class _SettingsPageState extends State<SettingsPage> {
       // ne doit apparaitre dans la liste des utilisateurs d'une pharmacie.
       _users = ApiList.of(r.data)
           .where((u) => u['is_super_admin'] != true)
+          .map((u) {
+            final m = Map<String, dynamic>.from(u);
+            m.remove('is_super_admin');
+            return m;
+          })
           .cast<Map<String, dynamic>>()
           .toList();
     } else {
