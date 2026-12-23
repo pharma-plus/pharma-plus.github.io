@@ -82,7 +82,12 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!mounted) return;
     if (r.success) {
       // Non-destructif : accepte data=[...] et data={items/rows:[...]}.
-      _users = ApiList.of(r.data);
+      // Filtre les comptes Super Admin : aucun compte administrateur central
+      // ne doit apparaitre dans la liste des utilisateurs d'une pharmacie.
+      _users = ApiList.of(r.data)
+          .where((u) => u['is_super_admin'] != true)
+          .cast<Map<String, dynamic>>()
+          .toList();
     } else {
       _usersError = r.error?.readableMessage;
     }
@@ -96,7 +101,17 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!mounted) return;
     if (r.success) {
       // Non-destructif : accepte data=[...] et data={items/rows:[...]}.
-      _roles = ApiList.of(r.data);
+      _roles = ApiList.of(r.data)
+          .where((r) {
+        final code = (r['code'] ?? '').toString().toLowerCase();
+        final name = (r['name'] ?? '').toString().toLowerCase();
+        return !code.contains('super_admin') &&
+            !code.contains('admin') &&
+            !name.contains('super_admin') &&
+            !name.contains('admin');
+      })
+          .cast<Map<String, dynamic>>()
+          .toList();
       setState(() {}); // sans ça, les rôles ne s'affichaient jamais seuls
     }
   }
@@ -213,12 +228,17 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _syncNow() async {
     setState(() => _syncing = true);
-    await SyncEngine.instance.sync(verbose: true);
+    final result = await SyncEngine.instance.sync(verbose: true);
     if (mounted) {
       setState(() => _syncing = false);
+      final locale = context.read<AuthStore>().locale;
+      // Ne plus annoncer « Synchronisé » quand des opérations ont échoué.
+      final message = result.hasIssues
+          ? 'Synchronisation incomplète : ${result.failed} échec(s), '
+              '${result.conflicts.length} conflit(s)'
+          : S.t('synced', locale);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content: Text(S.t('synced', context.read<AuthStore>().locale))),
+        SnackBar(content: Text(message)),
       );
     }
   }
@@ -410,7 +430,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _CardDef('reports', Icons.bar_chart_outlined,
           available: true, onTap: () => ShellNav.index.value = 9),
       _CardDef('cardAi', Icons.smart_toy_outlined,
-          available: true,
+          available: false,
           onTap: () => Navigator.of(context)
               .push(MaterialPageRoute(builder: (_) => const AiPage()))),
       _CardDef('cardAppearance', Icons.palette_outlined,
@@ -421,10 +441,6 @@ class _SettingsPageState extends State<SettingsPage> {
           available: true,
           onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const NotificationsPage()))),
-      _CardDef('cardMaintenance', Icons.build_outlined,
-          available: true, onTap: () => _openTool('maintenance')),
-      _CardDef('cardReset', Icons.restart_alt_outlined,
-          available: true, onTap: () => _openTool('reset')),
     ];
 
     return ListView(
@@ -861,7 +877,19 @@ class _SettingsPageState extends State<SettingsPage> {
         return [
           _Section(
             title: 'Maintenance — Réinitialisation',
-            child: _MaintenanceSection(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Réservé au Super Administrateur.',
+                  style: TextStyle(
+                    color: AppColors.textMuted,
+                    fontSize: 13,
+                    fontStyle: FontStyle.italic,
+                  ),
+                ),
+              ],
+            ),
           ),
         ];
       default:
