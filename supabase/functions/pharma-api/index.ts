@@ -1,5 +1,10 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { decideLoginProfile } from "./login_policy.ts";
+import {
+  canTransitionPharmacy,
+  isPharmacyDeletable,
+  validateDeleteConfirm,
+} from "./saas.ts";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -452,6 +457,191 @@ async function assertUserInScope(
       404,
     );
   return null;
+}
+
+/* ===========================================================
+   Mission Super Admin SaaS — étape 2 : cycle de vie des pharmacies.
+
+   Suspension / Archivage / Restauration / Suppression définitive sont
+   des opérations DISTINCTES (jamais confondues) :
+   - Suspension : bloque l'accès sans supprimer les données (révocation
+     des sessions applicatives) ;
+   - Archivage  : rend le compte inactif tout en le rendant restaurable ;
+   - Suppression définitive : opération séparée, protégée par double
+     contrôle (saisie EXACTE du nom ou du slug), possible uniquement si la
+     pharmacie n'est pas active, politique de conservation = aucune purge
+     SQL (l'historique est conservé), systématiquement auditée.
+   Machine à états côté serveur : saas.ts (testée — deno test saas_test.ts).
+   =========================================================== */
+
+/** Révoque toutes les sessions applicatives actives d'une pharmacie. */
+async function revokePharmacySessions(
+  sb: any,
+  pharmacyId: string,
+): Promise<number> {
+  const { data, error } = await sb
+    .from("user_sessions")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("pharmacy_id", pharmacyId)
+    .is("revoked_at", null)
+    .select("id");
+  if (error) throw new Error(`revoke_sessions: ${error.message}`);
+  return (data ?? []).length;
+}
+
+/**
+ * Gestionnaire unique des routes de cycle de vie pharmacie :
+ *   POST /pharmacies/:id/status  { status: 'active' | 'suspended' }
+ *   POST /pharmacies/:id/archive
+ *   POST /pharmacies/:id/restore
+ *   POST /pharmacies/:id/delete  { confirmText: nom ou slug exact }
+ * Super admin vérifié côté DB (requireSuperAdmin), machine à états
+ * canTransitionPharmacy, audit_logs obligatoire (aucune opération ne
+ * réussit silencieusement sans trace), révocation des sessions quand
+ * l'accès est coupé.
+ */
+async function pharmacyLifecycle(
+  sb: any,
+  req: Request,
+  target: string,
+  action: "status" | "archive" | "restore" | "delete",
+  body: Record<string, any>,
+): Promise<Response> {
+  const sa = await requireSuperAdmin(sb, req);
+  if (!sa.allowed)
+    return json(
+      {
+        error: {
+          code: "FORBIDDEN",
+          message: "Accès réservé au super administrateur",
+        },
+      },
+      403,
+    );
+
+  const { data: ph, error: phErr } = await sb
+    .from("pharmacies")
+    .select("id, name, slug, status")
+    .eq("id", target)
+    .maybeSingle();
+  if (phErr)
+    return json(
+      { error: { code: "QUERY_FAILED", message: phErr.message } },
+      500,
+    );
+  if (!ph)
+    return json(
+      { error: { code: "NOT_FOUND", message: "Pharmacie introuvable" } },
+      404,
+    );
+
+  let nextStatus: string;
+  if (action === "archive") {
+    nextStatus = "archived";
+  } else if (action === "restore") {
+    nextStatus = "active";
+  } else if (action === "delete") {
+    // Suppression définitive : opération protégée.
+    if (!isPharmacyDeletable(String(ph.status))) {
+      return json(
+        {
+          error: {
+            code: "CONFLICT",
+            message:
+              ph.status === "active"
+                ? "Pharmacie active : la suspendre d'abord avant suppression définitive"
+                : `Suppression impossible depuis le statut '${ph.status}'`,
+          },
+        },
+        409,
+      );
+    }
+    const vc = validateDeleteConfirm(
+      ph.name,
+      ph.slug,
+      body?.confirmText ?? body?.confirm_text,
+    );
+    if (!vc.ok)
+      return json(
+        {
+          error: {
+            code: "VALIDATION",
+            message: vc.errors[0].message,
+            details: vc.errors,
+          },
+        },
+        400,
+      );
+    nextStatus = "deleted";
+  } else {
+    // action === "status" : uniquement active | suspended.
+    const requested = String(body?.status ?? "");
+    if (!["active", "suspended"].includes(requested)) {
+      const hint =
+        requested === "deleted"
+          ? "La suppression définitive passe par POST /pharmacies/:id/delete (double contrôle + audit)"
+          : requested === "archived"
+          ? "L'archivage passe par POST /pharmacies/:id/archive"
+          : `Statut invalide: ${requested}`;
+      return json({ error: { code: "VALIDATION", message: hint } }, 400);
+    }
+    nextStatus = requested;
+  }
+
+  // Machine à états côté serveur (saas.ts — testée).
+  if (!canTransitionPharmacy(String(ph.status), nextStatus)) {
+    return json(
+      {
+        error: {
+          code: "CONFLICT",
+          message: `Transition interdite: ${ph.status} -> ${nextStatus}`,
+        },
+      },
+      409,
+    );
+  }
+
+  const { data: upd, error: upErr } = await sb
+    .from("pharmacies")
+    .update({ status: nextStatus })
+    .eq("id", target)
+    .select()
+    .maybeSingle();
+  if (upErr)
+    return json(
+      { error: { code: "UPDATE_FAILED", message: upErr.message } },
+      400,
+    );
+  if (!upd)
+    return json(
+      { error: { code: "NOT_FOUND", message: "Pharmacie introuvable" } },
+      404,
+    );
+
+  // Toute opération coupant l'accès révoque les sessions applicatives.
+  let revokedSessions = 0;
+  if (["suspended", "archived", "deleted"].includes(nextStatus)) {
+    revokedSessions = await revokePharmacySessions(sb, target);
+  }
+
+  await _logAction(sb, target, {
+    action: `pharmacy_${action === "status" ? "status_change" : action}`,
+    module: "pharmacies",
+    entityId: target,
+    entity: "pharmacy",
+    performedBy: sa.userId,
+    oldValues: { status: ph.status },
+    newValues: {
+      status: nextStatus,
+      revoked_sessions: revokedSessions,
+      ...(action === "delete"
+        ? { retention_policy: "donnees_conservees_aucune_purge_sql" }
+        : {}),
+    },
+    req,
+  });
+
+  return json({ data: upd, meta: { revoked_sessions: revokedSessions } });
 }
 
 /* ===========================================================
@@ -4189,25 +4379,76 @@ Deno.serve(async (req) => {
       },
     });
   }
-  /* ==== SUPER-ADMIN : activation / suspension d'une pharmacie ==== */
+  /* ==== SUPER-ADMIN : cycle de vie des pharmacies (étape 2 — mission
+     Super Admin SaaS). Opérations DISTINCTES, protégées et auditées :
+       POST /pharmacies/:id/status  { status: 'active' | 'suspended' }
+       POST /pharmacies/:id/archive   (archivage restaurable)
+       POST /pharmacies/:id/restore   (restauration d'un compte archivé)
+       POST /pharmacies/:id/delete    { confirmText } (suppression
+                                       définitive protégée + auditée)
+     Voir pharmacyLifecycle (machine à états saas.ts + révocation des
+     sessions + audit_logs). L'ancien statut 'deleted' accepté par /status
+     est désormais refusé ici : la suppression passe exclusivement par la
+     route protégée /delete (double contrôle par saisie du nom/slug). */
   const mPhStatus = path.match(/^pharmacies\/([0-9a-f-]{36})\/status$/i);
   if (mPhStatus && req.method === "POST") {
-    const uid = await currentUserId(req);
-    const { data: me } = uid
-      ? await sb.from("users").select("is_super_admin").eq("id", uid).maybeSingle()
-      : { data: null };
-    if (!me?.is_super_admin)
-      return json({ error: { code: "FORBIDDEN", message: "Super administrateur requis" } }, 403);
-    const target = mPhStatus[1];
-    const body = await req.json().catch(() => ({})) as any;
-    const status = body.status;
-    if (!["active", "suspended", "deleted"].includes(status))
-      return json({ error: { code: "VALIDATION", message: `statut invalide: ${status}` } }, 400);
-    const { data: upd, error } = await sb.from("pharmacies")
-      .update({ status }).eq("id", target).select().maybeSingle();
-    if (error) return json({ error: { message: error.message } }, 400);
-    if (!upd) return json({ error: { code: "NOT_FOUND", message: "Pharmacie introuvable" } }, 404);
-    return json({ data: upd });
+    const body = (await req.json().catch(() => ({}))) as any;
+    return pharmacyLifecycle(sb, req, mPhStatus[1], "status", body ?? {});
+  }
+  const mPhArchive = path.match(/^pharmacies\/([0-9a-f-]{36})\/archive$/i);
+  if (mPhArchive && req.method === "POST") {
+    return pharmacyLifecycle(sb, req, mPhArchive[1], "archive", {});
+  }
+  const mPhRestore = path.match(/^pharmacies\/([0-9a-f-]{36})\/restore$/i);
+  if (mPhRestore && req.method === "POST") {
+    return pharmacyLifecycle(sb, req, mPhRestore[1], "restore", {});
+  }
+  const mPhDelete = path.match(/^pharmacies\/([0-9a-f-]{36})\/delete$/i);
+  if (mPhDelete && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as any;
+    return pharmacyLifecycle(sb, req, mPhDelete[1], "delete", body ?? {});
+  }
+
+  /* ==== SUPER-ADMIN : historique administratif d'une pharmacie
+     (audit_logs, paginé) — fiche complète du module Pharmacies ==== */
+  const mPhActivity = path.match(/^pharmacies\/([0-9a-f-]{36})\/activity$/i);
+  if (mPhActivity && req.method === "GET") {
+    const saAct = await requireSuperAdmin(sb, req);
+    if (!saAct.allowed)
+      return json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: "Accès réservé au super administrateur",
+          },
+        },
+        403,
+      );
+    const target = mPhActivity[1];
+    const qs = new URL(req.url).searchParams;
+    const page = Math.max(1, parseInt(qs.get("page") ?? "1", 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, parseInt(qs.get("limit") ?? "20", 10) || 20),
+    );
+    const { data, error, count } = await sb
+      .from("audit_logs")
+      .select(
+        "id, action, module, entity, entity_id, old_values, new_values, ip_address, device, created_at, user_id",
+        { count: "exact" },
+      )
+      .eq("pharmacy_id", target)
+      .order("created_at", { ascending: false })
+      .range((page - 1) * limit, page * limit - 1);
+    if (error)
+      return json(
+        { error: { code: "QUERY_FAILED", message: error.message } },
+        500,
+      );
+    return json({
+      data: data ?? [],
+      meta: { total: count ?? 0, page, limit },
+    });
   }
 
   /* ==== CAMERAS : démarrer / arrêter un enregistrement ==== */

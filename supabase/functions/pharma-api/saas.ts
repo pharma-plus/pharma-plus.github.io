@@ -493,6 +493,97 @@ export function shouldAlertExpiry(
   return d !== null && d >= 0 && d <= EXPIRY_ALERT_DAYS;
 }
 
+/* ---- Cycle de vie des pharmacies (étape 2 — gestion centrale) ----
+   Trois opérations DISTINCTES, jamais confondues :
+   - Suspension : bloque l'accès sans supprimer les données (révocable) ;
+   - Archivage  : compte inactif mais RESTAURABLE ;
+   - Suppression définitive : opération séparée, protégée (double contrôle
+     par saisie du nom/slug) et auditée. Politique de conservation : les
+     données NE sont jamais purgées en SQL — le statut 'deleted' révoque
+     l'accès et conserve l'historique (exigences légales/comptables). */
+
+/** Statuts pharmacie (CHECK pharmacies.status, migration
+ *  20261223120000_saas_foundation.sql). */
+export const PHARMACY_STATUSES = [
+  "trial",
+  "active",
+  "suspended",
+  "archived",
+  "deleted",
+] as const;
+export type PharmacyStatus = (typeof PHARMACY_STATUSES)[number];
+
+/* Transitions de cycle de vie (suspendre / archiver / restaurer / activer).
+   La suppression définitive n'est PAS une transition ici : elle est régie
+   par isPharmacyDeletable() + validateDeleteConfirm() (contrôles dédiés). */
+const PHARMACY_TRANSITIONS: Record<
+  PharmacyStatus,
+  ReadonlyArray<PharmacyStatus>
+> = {
+  trial: ["active", "suspended", "archived"],
+  active: ["suspended", "archived"],
+  suspended: ["active", "archived"],
+  archived: ["active"],
+  deleted: [],
+};
+
+/** Transition de statut pharmacie autorisée (machine à états serveur). */
+export function canTransitionPharmacy(from: string, to: string): boolean {
+  const allowed = PHARMACY_TRANSITIONS[from as PharmacyStatus];
+  if (!allowed) return false;
+  return allowed.includes(to as PharmacyStatus);
+}
+
+/**
+ * Suppression définitive seulement si la pharmacie n'est PAS active
+ * (trial, suspended ou archived) : une pharmacie active doit d'abord être
+ * suspendue — garde-fou contre les suppressions accidentelles.
+ */
+export function isPharmacyDeletable(status: string): boolean {
+  return (
+    status === "trial" || status === "suspended" || status === "archived"
+  );
+}
+
+/**
+ * Double contrôle de la suppression définitive : le Super Admin doit saisir
+ * EXACTEMENT le nom commercial ou le slug de la pharmacie (sensible à la
+ * casse). Retourne une erreur explicite sinon.
+ */
+export function validateDeleteConfirm(
+  pharmacyName: unknown,
+  pharmacySlug: unknown,
+  confirmText: unknown,
+): ValidationResult {
+  const errors: FieldError[] = [];
+  const t = typeof confirmText === "string" ? confirmText.trim() : "";
+  if (t.length === 0) {
+    errors.push(
+      fail(
+        "confirm_text",
+        "Confirmation obligatoire (saisir le nom ou le slug de la pharmacie)",
+      ),
+    );
+    return okResult(errors);
+  }
+  const name =
+    typeof pharmacyName === "string" ? pharmacyName.trim() : "";
+  const slug = typeof pharmacySlug === "string" ? pharmacySlug.trim() : "";
+  if (
+    (name.length > 0 && t === name) ||
+    (slug.length > 0 && t === slug)
+  ) {
+    return okResult(errors);
+  }
+  errors.push(
+    fail(
+      "confirm_text",
+      "La saisie ne correspond ni au nom ni au slug de la pharmacie",
+    ),
+  );
+  return okResult(errors);
+}
+
 /* ---- Montants (paiements SaaS — étape 10) ---- */
 
 /** Arrondi monétaire au centime (MAD), miroir de round2 côté Flutter. */

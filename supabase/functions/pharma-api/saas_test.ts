@@ -14,8 +14,10 @@ import {
   DOC_MAX_SIZE_BYTES,
   LEGAL_QUALITIES,
   OFFICINE_STATUSES,
+  PHARMACY_STATUSES,
   REQUEST_EVENTS,
   REQUEST_STATUSES,
+  canTransitionPharmacy,
   canTransitionRequest,
   computeRenewalExpiry,
   daysUntilExpiry,
@@ -23,11 +25,13 @@ import {
   formatDossierNumber,
   isEmail,
   isPhoneMA,
+  isPharmacyDeletable,
   isTerminalRequestStatus,
   money2,
   requiredDocTypes,
   shouldAlertExpiry,
   validateAdminInfo,
+  validateDeleteConfirm,
   validateDecision,
   validateDocumentMeta,
   validatePharmacyInfo,
@@ -408,6 +412,84 @@ Deno.test("shouldAlertExpiry : alerte dans la fenêtre de 30 jours", () => {
   assert(!shouldAlertExpiry("active", "2027-06-01", today)); // hors fenêtre
   assert(!shouldAlertExpiry("active", "2026-12-01", today)); // déjà expirée
   assert(!shouldAlertExpiry("suspended", "2027-01-10", today));
+});
+
+/* ---- Cycle de vie des pharmacies (étape 2) ---- */
+
+Deno.test("PHARMACY_STATUSES : miroir du CHECK SQL (avec archived)", () => {
+  assertEquals(PHARMACY_STATUSES, [
+    "trial",
+    "active",
+    "suspended",
+    "archived",
+    "deleted",
+  ]);
+});
+
+Deno.test("canTransitionPharmacy : transitions de cycle de vie autorisées", () => {
+  assert(canTransitionPharmacy("trial", "active"));
+  assert(canTransitionPharmacy("trial", "suspended"));
+  assert(canTransitionPharmacy("trial", "archived"));
+  assert(canTransitionPharmacy("active", "suspended"));
+  assert(canTransitionPharmacy("active", "archived"));
+  assert(canTransitionPharmacy("suspended", "active"));
+  assert(canTransitionPharmacy("suspended", "archived"));
+  assert(canTransitionPharmacy("archived", "active")); // restauration
+});
+
+Deno.test("canTransitionPharmacy : la suppression n'est pas une transition", () => {
+  // deleted est atteint uniquement par la route protégée /delete
+  // (isPharmacyDeletable + validateDeleteConfirm), jamais par /status.
+  for (const from of PHARMACY_STATUSES) {
+    if (from !== "deleted") {
+      assert(!canTransitionPharmacy(from, "deleted"), `${from} -> deleted`);
+    }
+  }
+});
+
+Deno.test("canTransitionPharmacy : transitions interdites", () => {
+  assert(!canTransitionPharmacy("active", "active"));
+  assert(!canTransitionPharmacy("archived", "suspended"));
+  assert(!canTransitionPharmacy("archived", "trial"));
+  assert(!canTransitionPharmacy("deleted", "active"));
+  assert(!canTransitionPharmacy("deleted", "archived"));
+  assert(!canTransitionPharmacy("inconnu", "active"));
+  assert(!canTransitionPharmacy("active", "inconnu"));
+});
+
+Deno.test("isPharmacyDeletable : pharmacie active non supprimable", () => {
+  assert(isPharmacyDeletable("trial"));
+  assert(isPharmacyDeletable("suspended"));
+  assert(isPharmacyDeletable("archived"));
+  assert(!isPharmacyDeletable("active")); // suspendre d'abord
+  assert(!isPharmacyDeletable("deleted")); // déjà supprimée
+  assert(!isPharmacyDeletable("inconnu"));
+});
+
+Deno.test("validateDeleteConfirm : saisie exacte du nom ou du slug", () => {
+  assert(
+    validateDeleteConfirm(
+      "Pharmacie Al Amal",
+      "pharma-alamal",
+      "Pharmacie Al Amal",
+    ).ok,
+  );
+  assert(validateDeleteConfirm("Pharmacie Al Amal", "pharma-alamal", "pharma-alamal").ok);
+  // Tolère les espaces de bord de la saisie.
+  assert(
+    validateDeleteConfirm("Pharmacie Al Amal", "pharma-alamal", " pharma-alamal ").ok,
+  );
+});
+
+Deno.test("validateDeleteConfirm : saisie incorrecte ou vide refusée", () => {
+  const r1 = validateDeleteConfirm("Pharmacie Al Amal", "pharma-alamal", "Autre Pharmac");
+  assert(!r1.ok);
+  assertEquals(r1.errors[0].field, "confirm_text");
+  const r2 = validateDeleteConfirm("Pharmacie Al Amal", "pharma-alamal", "");
+  assert(!r2.ok);
+  // Sensible à la casse : pas de contournement par casse différent.
+  const r3 = validateDeleteConfirm("Pharmacie Al Amal", "pharma-alamal", "pharmacie al amal");
+  assert(!r3.ok);
 });
 
 /* ---- Montants ---- */
