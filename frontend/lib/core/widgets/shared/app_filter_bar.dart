@@ -149,7 +149,7 @@ class AppFilterBar extends StatelessWidget {
           : null,
       padding: EdgeInsets.symmetric(
         horizontal: tokens.sp3,
-        vertical: tokens.sp1,
+        vertical: tokens.sp3,
       ),
     );
   }
@@ -412,7 +412,7 @@ class AppFilterBar extends StatelessWidget {
       showCheckmark: false,
       padding: EdgeInsets.symmetric(
         horizontal: tokens.sp3,
-        vertical: tokens.sp1,
+        vertical: tokens.sp3,
       ),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.rFull),

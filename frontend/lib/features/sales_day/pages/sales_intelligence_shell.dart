@@ -328,21 +328,32 @@ class _SalesIntelligenceShellState extends State<SalesIntelligenceShell> {
           ),
           actions: [
             if (isWide) ...[
-              IconButton(
-                onPressed: () => _nav.menu.toggle(),
-                icon: Icon(
-                  menuOpen ? Icons.close : Icons.menu,
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _nav.menu.toggle(),
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Icon(
+                    Icons.close_rounded,
+                    color: SalesDesign.onDark,
+                    size: 20,
+                  ),
+                ),
+              ),
+            ],
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _analytics.reload(),
+              child: SizedBox(
+                width: 44,
+                height: 44,
+                child: Icon(
+                  Icons.refresh,
                   color: SalesDesign.onDark,
                   size: 20,
                 ),
-                tooltip: menuOpen ? 'Fermer le menu' : 'Menu',
               ),
-            ],
-            IconButton(
-              onPressed: () => _analytics.reload(),
-              icon: const Icon(Icons.refresh, size: 20),
-              color: SalesDesign.onDark,
-              tooltip: 'Actualiser',
             ),
             const SizedBox(width: 4),
           ],

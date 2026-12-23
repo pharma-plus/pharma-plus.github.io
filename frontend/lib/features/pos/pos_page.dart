@@ -770,10 +770,19 @@ class _PosPageState extends State<PosPage> {
                         fontSize: 15,
                         fontWeight: FontWeight.w800)),
               ),
-              IconButton(
-                  icon: const Icon(Icons.close_rounded,
-                      color: AppColors.pharmaMuted, size: 20),
-                  onPressed: () => Navigator.pop(context)),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => Navigator.pop(context),
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Icon(
+                    Icons.close_rounded,
+                    color: AppColors.pharmaMuted,
+                    size: 20,
+                  ),
+                ),
+              ),
             ]),
             const SizedBox(height: 6),
             Text(
@@ -2877,21 +2886,31 @@ class _PosPageState extends State<PosPage> {
                       ],
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Fiche rapide',
-                    visualDensity:
-                        const VisualDensity(horizontal: -2, vertical: -2),
-                    icon: const Icon(Icons.info_outline_rounded,
-                        size: 18, color: AppColors.pharmaGold),
-                    onPressed: () => _showQuickInfo(m),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _showQuickInfo(m),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(
+                        Icons.info_outline_rounded,
+                        size: 18,
+                        color: AppColors.pharmaGold,
+                      ),
+                    ),
                   ),
-                  IconButton(
-                    tooltip: 'Ajouter au panier',
-                    visualDensity:
-                        const VisualDensity(horizontal: -2, vertical: -2),
-                    icon: const Icon(Icons.add_circle_outline,
-                        size: 22, color: AppColors.emerald),
-                    onPressed: () => _checkStockAndAdd(m),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _checkStockAndAdd(m),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(
+                        Icons.add_circle_outline,
+                        size: 22,
+                        color: AppColors.emerald,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -2942,18 +2961,32 @@ class _PosPageState extends State<PosPage> {
                           const TextStyle(fontSize: 11, color: Colors.white70),
                     ),
                   ),
-                  TextButton(
-                    onPressed: () => _resumeHeld('${h['id']}'),
-                    child: const Text('Reprendre',
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _resumeHeld('${h['id']}'),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Text(
+                        'Reprendre',
+                        textAlign: TextAlign.center,
                         style: TextStyle(
-                            fontSize: 11, color: AppColors.sageGreen)),
+                            fontSize: 11, color: AppColors.sageGreen),
+                      ),
+                    ),
                   ),
-                  IconButton(
-                    tooltip: 'Supprimer la vente suspendue',
-                    visualDensity: const VisualDensity(horizontal: -1, vertical: -1),
-                    icon: const Icon(Icons.delete_outline_rounded,
-                        size: 15, color: AppColors.danger),
-                    onPressed: () => _dropHeld('${h['id']}'),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _dropHeld('${h['id']}'),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 15,
+                        color: AppColors.danger,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -3074,14 +3107,23 @@ class _PosPageState extends State<PosPage> {
                     borderRadius: BorderRadius.circular(12),
                     borderSide: const BorderSide(color: AppColors.pharmaGold)),
                 suffixIcon: _received > 0
-                    ? IconButton(
-                        icon: const Icon(Icons.close_rounded,
-                            size: 18, color: Colors.white54),
-                        onPressed: () {
+                    ? GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
                           _receivedCtrl.clear();
                           _received = 0;
                           _receivedVN.value = 0;
-                        })
+                        },
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 18,
+                            color: Colors.white54,
+                          ),
+                        ),
+                      )
                     : null,
               ),
             ),
@@ -3246,6 +3288,36 @@ class _QuickBtn extends StatelessWidget {
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: AppColors.pharmaGold)),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QtyBtn extends StatelessWidget {
+  final VoidCallback onTap;
+  final String label;
+
+  const _QtyBtn({required this.onTap, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Center(
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: AppColors.pharmaGold,
+            ),
           ),
         ),
       ),
