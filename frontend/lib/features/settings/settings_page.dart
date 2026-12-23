@@ -104,11 +104,7 @@ class _SettingsPageState extends State<SettingsPage> {
       _roles = ApiList.of(r.data)
           .where((r) {
         final code = (r['code'] ?? '').toString().toLowerCase();
-        final name = (r['name'] ?? '').toString().toLowerCase();
-        return !code.contains('super_admin') &&
-            !code.contains('admin') &&
-            !name.contains('super_admin') &&
-            !name.contains('admin');
+        return code != 'super_admin';
       })
           .cast<Map<String, dynamic>>()
           .toList();
