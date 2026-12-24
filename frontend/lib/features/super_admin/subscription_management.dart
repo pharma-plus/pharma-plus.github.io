@@ -1,22 +1,15 @@
 /// ========================================================================
-/// PHARMA+ — SUPER ADMIN : GESTION ABONNEMENTS BASIC / GOLD
+/// PHARMA+ — SUPER ADMIN : ABONNEMENTS & LICENCES
+/// Routes Edge réelles : GET/POST /licenses, POST /licenses/:id/status,
+/// POST /licenses/:id/renew, GET /superadmin/pharmacies.
 /// ========================================================================
-/// Gestion complète des plans d'abonnement, licences, activation,
-/// suspension, renouvellement, et contrôle des permissions par formule.
-/// ========================================================================
-
 import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
-import '../../../core/l10n/strings.dart';
-import '../../../core/services/api_client.dart';
-import '../../../core/services/auth_store.dart';
-import '../../../core/theme/colors.dart';
-import '../../../core/widgets/glass_card.dart';
-import '../../../core/widgets/gradient_button.dart';
-import '../../../core/widgets/shared/app_search_field.dart';
-import '../../../core/widgets/status_chip.dart';
+
+import '../../core/services/api_client.dart';
+import '../../core/services/api_list.dart';
+import 'sa_theme.dart';
 
 class SubscriptionManagementPage extends StatefulWidget {
   const SubscriptionManagementPage({super.key});
@@ -34,8 +27,17 @@ class _SubscriptionManagementPageState
   String? _error;
   String _filterStatus = 'all';
   String _filterType = 'all';
-  String _searchQuery = '';
+  String _query = '';
   Timer? _debounce;
+
+  static const _types = [
+    'trial',
+    'standard',
+    'silver',
+    'gold',
+    'professional',
+    'enterprise',
+  ];
 
   @override
   void initState() {
@@ -50,441 +52,396 @@ class _SubscriptionManagementPageState
   }
 
   Future<void> _loadAll() async {
-    setState(() => _loading = true);
-    try {
-      final results = await Future.wait([
-        ApiClient.instance.get('/licenses', query: {
-          'limit': 100,
-          if (_filterStatus != 'all') 'status': _filterStatus,
-          if (_filterType != 'all') 'type': _filterType,
-        }),
-        ApiClient.instance.get('/pharmacies', query: {'limit': 200}),
-      ]);
-      if (!mounted) return;
+    setState(() {
+      _loading = _licenses.isEmpty;
+      _error = null;
+    });
+    final results = await Future.wait([
+      ApiClient.instance.get('/licenses'),
+      ApiClient.instance.get('/superadmin/pharmacies'),
+    ]);
+    if (!mounted) return;
+    if (!results[0].success) {
       setState(() {
-        _licenses = (results[0].success ? results[0].data : [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList() as List<Map<String, dynamic>>;
-        _pharmacies = (results[1].success ? results[1].data : [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList() as List<Map<String, dynamic>>;
         _loading = false;
+        _error = results[0].error?.readableMessage ?? 'Erreur de chargement';
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e.toString());
+      return;
     }
+    final pharmacies = results[1].success
+        ? ApiList.of(results[1].data)
+        : <Map<String, dynamic>>[];
+    final nameById = {
+      for (final p in pharmacies) '${p['id']}': '${p['name'] ?? p['slug'] ?? p['id']}',
+    };
+    final licenses = ApiList.of(results[0].data).map<Map<String, dynamic>>((l) {
+      final copy = Map<String, dynamic>.from(l);
+      copy['pharmacy_name'] ??= nameById['${l['pharmacy_id']}'] ?? 'Pharmacie';
+      return copy;
+    }).toList();
+    setState(() {
+      _licenses = licenses;
+      _pharmacies = pharmacies;
+      _loading = false;
+      _error = null;
+    });
   }
 
   Future<void> _createLicense() async {
-    final result = await showDialog<bool>(
+    if (_pharmacies.isEmpty) {
+      _snack('Créez d’abord une pharmacie.');
+      return;
+    }
+    final saved = await showDialog<bool>(
       context: context,
       builder: (_) => LicenseFormDialog(pharmacies: _pharmacies),
     );
-    if (result == true && mounted) _loadAll();
+    if (saved == true && mounted) _loadAll();
   }
 
-  Future<void> _toggleLicenseStatus(String licenseId, String status) async {
-    final locale = context.read<AuthStore>().locale;
-    final result = await ApiClient.instance.post(
-      '/licenses/$licenseId/status',
-      body: {'status': status},
+  Future<void> _toggleStatus(Map<String, dynamic> license, String next) async {
+    final name = '${license['pharmacy_name'] ?? 'cette pharmacie'}';
+    final ok = await saConfirm(
+      context,
+      title: next == 'suspended' ? 'Suspendre la licence ?' : 'Réactiver la licence ?',
+      message: next == 'suspended'
+          ? 'La licence de $name passera en statut suspendu.'
+          : 'La licence de $name repassera en statut actif.',
     );
+    if (!ok) return;
+    final result = await ApiClient.instance
+        .post('/licenses/${license['id']}/status', body: {'status': next});
     if (!mounted) return;
     if (result.success) {
+      _snack('Statut de la licence mis à jour');
       _loadAll();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(S.t('licenseUpdated', locale))),
-      );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content: Text(
-                result.error?.readableMessage ?? S.t('loadError', locale))),
-      );
+      _snack(result.error?.readableMessage ?? 'Action impossible');
     }
   }
 
-  Future<void> _renewLicense(String licenseId) async {
-    final locale = context.read<AuthStore>().locale;
+  Future<void> _renewLicense(Map<String, dynamic> license) async {
     final days = await showDialog<int>(
       context: context,
-      builder: (_) => RenewDialog(),
+      builder: (_) => const RenewDialog(),
     );
     if (days == null || !mounted) return;
-    final result = await ApiClient.instance.post(
-      '/licenses/$licenseId/renew',
-      body: {'days': days},
-    );
+    final result = await ApiClient.instance
+        .post('/licenses/${license['id']}/renew', body: {'days': days});
+    if (!mounted) return;
     if (result.success) {
+      final d = result.data;
+      final expiry = d is Map ? d['expiry_date'] : null;
+      _snack(
+        expiry != null
+            ? 'Licence renouvelée · nouvelle échéance ${'$expiry'.substring(0, 10)}'
+            : 'Licence renouvelée',
+      );
       _loadAll();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(S.t('licenseRenewed', locale))),
-      );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content: Text(
-                result.error?.readableMessage ?? S.t('loadError', locale))),
-      );
+      _snack(result.error?.readableMessage ?? 'Renouvellement impossible');
     }
   }
 
-  String _planLabel(String? type, String locale) {
-    switch (type) {
-      case 'basic':
-        return 'BASIC';
-      case 'gold':
-        return 'GOLD';
-      case 'standard':
-        return S.t('standard', locale);
-      case 'professional':
-        return S.t('professional', locale);
-      case 'enterprise':
-        return S.t('enterprise', locale);
-      case 'trial':
-        return S.t('trial', locale);
-      default:
-        return type ?? '—';
-    }
+  void _snack(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  String _typeLabel(String? type) {
+    if (type == null || type.isEmpty) return '—';
+    return type.toUpperCase();
   }
 
   Color _statusColor(String? s) {
     switch (s) {
       case 'active':
-        return Colors.green;
+        return SaColors.emerald;
       case 'suspended':
-        return Colors.orange;
+        return SaColors.warning;
       case 'expired':
-        return Colors.red;
+        return SaColors.danger;
       case 'cancelled':
-        return AppColors.textMuted;
+        return SaColors.textMuted;
       default:
-        return Colors.white70;
+        return SaColors.textSoft;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final locale = context.read<AuthStore>().locale;
+    if (_loading && _licenses.isEmpty && _error == null) {
+      return const SaLoading(label: 'Chargement des licences…');
+    }
     final filtered = _licenses.where((l) {
+      final q = _query.toLowerCase();
       final matchesStatus =
           _filterStatus == 'all' || l['status'] == _filterStatus;
       final matchesType = _filterType == 'all' || l['type'] == _filterType;
-      final matchesSearch = _searchQuery.isEmpty ||
-          (l['pharmacy_name']
-                  ?.toString()
-                  .toLowerCase()
-                  .contains(_searchQuery.toLowerCase()) ??
-              false) ||
-          (l['type']
-                  ?.toString()
-                  .toLowerCase()
-                  .contains(_searchQuery.toLowerCase()) ??
-              false);
-      return matchesStatus && matchesType && matchesSearch;
+      final matchesQuery = q.isEmpty ||
+          '${l['pharmacy_name'] ?? ''}'.toLowerCase().contains(q) ||
+          '${l['type'] ?? ''}'.toLowerCase().contains(q);
+      return matchesStatus && matchesType && matchesQuery;
     }).toList();
 
-    return Scaffold(
-      backgroundColor: _kSuperAdminDark,
-      appBar: AppBar(
-        backgroundColor: _kSuperAdminDark.withValues(alpha: 0.95),
-        elevation: 0,
-        leading: const ShellBackButton(),
-        title: const Text('Abonnements BASIC / GOLD',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
-        actions: [
-          GradientButton(
-            label: 'Nouvelle licence',
-            icon: Icons.add_circle_outline,
-            onPressed: _createLicense,
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: _loading
-          ? const Center(
-              child: CircularProgressIndicator(color: _kSuperAdminGold))
-          : Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: AppSearchField(
-                              hint: 'Rechercher licence ou pharmacie',
-                              onChanged: (v) {
-                                _debounce?.cancel();
-                                _debounce = Timer(
-                                    const Duration(milliseconds: 300), () {
-                                  if (mounted)
-                                    setState(() => _searchQuery = v.trim());
-                                });
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          _FilterChip(
-                            label: 'Statut',
-                            value: _filterStatus,
-                            items: const [
-                              'all',
-                              'active',
-                              'suspended',
-                              'expired'
-                            ],
-                            onChanged: (v) => setState(() => _filterStatus = v),
-                          ),
-                          const SizedBox(width: 8),
-                          _FilterChip(
-                            label: 'Formule',
-                            value: _filterType,
-                            items: const [
-                              'all',
-                              'basic',
-                              'gold',
-                              'trial',
-                              'standard',
-                              'professional',
-                              'enterprise'
-                            ],
-                            onChanged: (v) => setState(() => _filterType = v),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                if (_licenses.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-                    child: _KPISummary(licenses: _licenses, locale: locale),
-                  ),
-                Expanded(
-                  child: _loading
-                      ? const Center(
-                          child: CircularProgressIndicator(
-                              color: _kSuperAdminGold))
-                      : filtered.isEmpty
-                          ? Center(
-                              child: Text('Aucune licence',
-                                  style: TextStyle(color: Colors.white70)))
-                          : ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                              itemCount: filtered.length,
-                              itemBuilder: (_, i) => _LicenseCard(
-                                license: filtered[i],
-                                locale: locale,
-                                onToggle: _toggleLicenseStatus,
-                                onRenew: _renewLicense,
-                              ),
-                            ),
-                ),
-              ],
-            ),
-    );
-  }
-}
-
-/// ──────────────────────────────────────────────────────────────────────
-// KPI SUMMARY
-// ──────────────────────────────────────────────────────────────────────
-class _KPISummary extends StatelessWidget {
-  final List<Map<String, dynamic>> licenses;
-  final String locale;
-  const _KPISummary({required this.licenses, required this.locale});
-
-  @override
-  Widget build(BuildContext context) {
-    final active = licenses.where((l) => l['status'] == 'active').length;
-    final suspended = licenses.where((l) => l['status'] == 'suspended').length;
-    final expired = licenses.where((l) => l['status'] == 'expired').length;
-    final basic = licenses.where((l) => l['type'] == 'basic').length;
-    final gold = licenses.where((l) => l['type'] == 'gold').length;
-
-    return Row(
-      children: [
-        _KPIItem('Total', licenses.length.toString(), Colors.white),
-        _KPIItem('Actives', active.toString(), Colors.green),
-        _KPIItem('Suspendues', suspended.toString(), Colors.orange),
-        _KPIItem('Expirées', expired.toString(), Colors.red),
-        _KPIItem('BASIC', basic.toString(), _kSuperAdminGold),
-        _KPIItem('GOLD', gold.toString(), _kSuperAdminGoldLight),
-      ],
-    );
-  }
-
-  Widget _KPIItem(String label, String value, Color color) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: _kSuperAdminSurface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
+    return RefreshIndicator(
+      color: SaColors.emerald,
+      backgroundColor: SaColors.surface,
+      onRefresh: _loadAll,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label,
-                style: TextStyle(
-                    color: Colors.white70,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600)),
-            const SizedBox(height: 4),
-            Text(value,
-                style: TextStyle(
-                    color: color, fontSize: 18, fontWeight: FontWeight.w900)),
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Abonnements & licences',
+                      style: TextStyle(
+                        color: SaColors.text,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      'Attribution, suspension et renouvellement réel des licences',
+                      style: TextStyle(color: SaColors.textMuted, fontSize: 12),
+                    ),
+                  ],
+                ),
+                SaPrimaryButton(
+                  label: 'Nouvelle licence',
+                  icon: Icons.add_circle_outline,
+                  onPressed: _createLicense,
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SaPill(
+                  label: _error!,
+                  color: SaColors.danger,
+                  icon: Icons.error_outline,
+                ),
+              ),
+            _kpiRow(),
+            const SizedBox(height: 14),
+            TextField(
+              onChanged: (v) {
+                _debounce?.cancel();
+                _debounce = Timer(const Duration(milliseconds: 250), () {
+                  if (mounted) setState(() => _query = v.trim());
+                });
+              },
+              decoration: const InputDecoration(
+                hintText: 'Rechercher une pharmacie ou un type de licence',
+                prefixIcon: Icon(Icons.search, color: SaColors.textMuted),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _FilterButton(
+                  label: 'Tous statuts',
+                  active: _filterStatus == 'all',
+                  color: SaColors.gold,
+                  onTap: () => setState(() => _filterStatus = 'all'),
+                ),
+                for (final s in const ['active', 'suspended', 'expired', 'cancelled'])
+                  _FilterButton(
+                    label: s,
+                    active: _filterStatus == s,
+                    color: _statusColor(s),
+                    onTap: () => setState(() => _filterStatus = s),
+                  ),
+                _FilterButton(
+                  label: 'Tous types',
+                  active: _filterType == 'all',
+                  color: SaColors.gold,
+                  onTap: () => setState(() => _filterType = 'all'),
+                ),
+                for (final t in _types)
+                  _FilterButton(
+                    label: t,
+                    active: _filterType == t,
+                    color: SaColors.info,
+                    onTap: () => setState(() => _filterType = t),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (filtered.isEmpty)
+              SaCard(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: SaEmptyState(
+                  icon: Icons.workspace_premium_outlined,
+                  title: _licenses.isEmpty
+                      ? 'Aucune licence enregistrée'
+                      : 'Aucun résultat',
+                  message: _licenses.isEmpty
+                      ? 'Attribuez une première licence à une pharmacie.'
+                      : 'Ajustez la recherche ou les filtres.',
+                  action: _licenses.isEmpty
+                      ? SaPrimaryButton(
+                          label: 'Nouvelle licence',
+                          icon: Icons.add_circle_outline,
+                          onPressed: _createLicense,
+                        )
+                      : null,
+                ),
+              )
+            else
+              ...filtered.map(_licenseCard),
+            const SizedBox(height: 12),
           ],
         ),
       ),
     );
   }
-}
 
-/// ──────────────────────────────────────────────────────────────────────
-// LICENSE CARD
-// ──────────────────────────────────────────────────────────────────────
-class _LicenseCard extends StatelessWidget {
-  final Map<String, dynamic> license;
-  final String locale;
-  final Function(String, String) onToggle;
-  final Function(String) onRenew;
-  const _LicenseCard(
-      {required this.license,
-      required this.locale,
-      required this.onToggle,
-      required this.onRenew});
-
-  /// Couleur du badge de statut (copie locale : la méthode de la classe
-  /// State parente n'est pas accessible depuis cette card).
-  Color _statusColor(String? s) {
-    switch (s) {
-      case 'active':
-        return Colors.green;
-      case 'suspended':
-        return Colors.orange;
-      case 'expired':
-        return Colors.red;
-      case 'cancelled':
-        return AppColors.textMuted;
-      default:
-        return Colors.white70;
-    }
+  Widget _kpiRow() {
+    final active = _licenses.where((l) => l['status'] == 'active').length;
+    final suspended = _licenses.where((l) => l['status'] == 'suspended').length;
+    final expired = _licenses.where((l) => l['status'] == 'expired').length;
+    final gold = _licenses.where((l) => l['type'] == 'gold').length;
+    final standard = _licenses.where((l) => l['type'] == 'standard').length;
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: [
+        _kpi('Total', saNumber(_licenses.length), SaColors.textSoft),
+        _kpi('Actives', saNumber(active), SaColors.emerald),
+        _kpi('Suspendues', saNumber(suspended), SaColors.warning),
+        _kpi('Expirées', saNumber(expired), SaColors.danger),
+        _kpi('STANDARD', saNumber(standard), SaColors.gold),
+        _kpi('GOLD', saNumber(gold), SaColors.goldSoft),
+      ],
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final status = license['status'] as String? ?? 'active';
-    final type = license['type'] as String? ?? 'trial';
-    final isGold = type == 'gold';
-    final isExpired = status == 'expired';
-    final isSuspended = status == 'suspended';
+  Widget _kpi(String label, String value, Color color) {
+    return SizedBox(
+      width: 130,
+      child: SaCard(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(color: SaColors.textMuted, fontSize: 10.5),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              value,
+              style: TextStyle(
+                color: color,
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-    return GlassCard(
-      radius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(16),
-      gradient: isGold
-          ? LinearGradient(
-              colors: [AppColors.graphiteDark, AppColors.graphite],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            )
-          : null,
-      borderColor: (isGold ? _kSuperAdminGoldLight : Colors.white)
-          .withValues(alpha: 0.2),
-      child: Row(
+  Widget _licenseCard(Map<String, dynamic> license) {
+    final status = '${license['status'] ?? 'active'}';
+    final type = '${license['type'] ?? 'trial'}';
+    final color = _statusColor(status);
+    final expiry = license['expiry_date']?.toString();
+    final isGold = type == 'gold';
+    return SaCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      highlight: isGold,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              gradient: isGold ? AppColors.goldGradient : null,
-              color: !isGold ? Colors.white.withValues(alpha: 0.1) : null,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Center(
-              child: Text(type.toUpperCase(),
-                  style: TextStyle(
-                      color: isGold ? Color(0xFF03100D) : Colors.white70,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 12)),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          Row(
+            children: [
+              SaIconBadge(
+                icon: isGold
+                    ? Icons.workspace_premium_outlined
+                    : Icons.card_membership_outlined,
+                color: isGold ? SaColors.gold : SaColors.info,
+                size: 38,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('${license['pharmacy_name'] ?? 'Pharmacie'}',
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 15)),
-                    if (isGold)
-                      Container(
-                        margin: const EdgeInsets.only(left: 8),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 2),
-                        decoration: BoxDecoration(
-                            color: _kSuperAdminGoldLight.withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(4)),
-                        child: const Text('GOLD',
-                            style: TextStyle(
-                                color: Color(0xFF03100D),
-                                fontSize: 9,
-                                fontWeight: FontWeight.w900)),
+                    Text(
+                      '${license['pharmacy_name'] ?? 'Pharmacie'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: SaColors.text,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
                       ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${_typeLabel(type)} · ${license['billing_cycle'] ?? '—'} · '
+                      'échéance ${expiry != null && expiry.length >= 10 ? expiry.substring(0, 10) : '—'} · '
+                      '${license['max_users'] ?? '—'} util. / ${license['max_branches'] ?? '—'} agence(s)',
+                      style: const TextStyle(
+                        color: SaColors.textMuted,
+                        fontSize: 11,
+                      ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                    '${license['expiry_date']?.toString().substring(0, 10) ?? '—'} · ${license['type'] ?? '—'}',
-                    style: TextStyle(color: Colors.white60, fontSize: 11)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              StatusChip(
-                label: status == 'active'
-                    ? S.t('pharmacyActive', locale)
-                    : status == 'suspended'
-                        ? S.t('suspended', locale)
-                        : S.t('expired', locale),
-                color: _statusColor(status),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(width: 8),
+              SaPill(label: status, color: color, dense: true),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
               if (status == 'active')
-                GradientButton(
+                SaSecondaryButton(
                   label: 'Suspendre',
-                  icon: Icons.block,
-                  onPressed: () =>
-                      onToggle(license['id'] as String? ?? '', 'suspended'),
-                  fullWidth: false,
-                )
-              else if (status == 'suspended')
-                GradientButton(
+                  icon: Icons.block_outlined,
+                  color: SaColors.warning,
+                  dense: true,
+                  onPressed: () => _toggleStatus(license, 'suspended'),
+                ),
+              if (status == 'suspended')
+                SaSecondaryButton(
                   label: 'Réactiver',
-                  icon: Icons.check_circle,
-                  onPressed: () =>
-                      onToggle(license['id'] as String? ?? '', 'active'),
-                  fullWidth: false,
-                )
-              else
-                GradientButton(
+                  icon: Icons.check_circle_outline,
+                  color: SaColors.emerald,
+                  dense: true,
+                  onPressed: () => _toggleStatus(license, 'active'),
+                ),
+              if (status != 'cancelled')
+                SaSecondaryButton(
                   label: 'Renouveler',
                   icon: Icons.refresh,
-                  onPressed: () => onRenew(license['id'] as String? ?? ''),
-                  fullWidth: false,
+                  color: SaColors.gold,
+                  dense: true,
+                  onPressed: () => _renewLicense(license),
                 ),
             ],
           ),
@@ -494,77 +451,45 @@ class _LicenseCard extends StatelessWidget {
   }
 }
 
-/// ──────────────────────────────────────────────────────────────────────
-// FILTER CHIP
-// ──────────────────────────────────────────────────────────────────────
-class _FilterChip extends StatefulWidget {
+class _FilterButton extends StatelessWidget {
   final String label;
-  final String value;
-  final List<String> items;
-  final Function(String) onChanged;
-  const _FilterChip(
-      {required this.label,
-      required this.value,
-      required this.items,
-      required this.onChanged});
-
-  @override
-  State<_FilterChip> createState() => _FilterChipState();
-}
-
-class _FilterChipState extends State<_FilterChip> {
-  String _selected = '';
-  @override
-  void initState() {
-    super.initState();
-    _selected = widget.value;
-  }
+  final bool active;
+  final Color color;
+  final VoidCallback onTap;
+  const _FilterButton({
+    required this.label,
+    required this.active,
+    required this.color,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(widget.label,
-            style: TextStyle(
-                color: Colors.white70,
-                fontSize: 10,
-                fontWeight: FontWeight.w600)),
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(20)),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: _selected,
-              items: widget.items
-                  .map((i) => DropdownMenuItem(
-                        value: i,
-                        child: Text(i.toUpperCase(),
-                            style:
-                                TextStyle(color: Colors.white, fontSize: 11)),
-                      ))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) {
-                  setState(() => _selected = v);
-                  widget.onChanged(v);
-                }
-              },
-              dropdownColor: _kSuperAdminSurface,
-            ),
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(9),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: active ? color.withValues(alpha: 0.16) : SaColors.surface,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: active ? color.withValues(alpha: 0.45) : SaColors.border,
           ),
         ),
-      ],
+        child: Text(
+          label,
+          style: TextStyle(
+            color: active ? color : SaColors.textSoft,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
     );
   }
 }
 
-/// ──────────────────────────────────────────────────────────────────────
-// LICENSE FORM DIALOG
-// ──────────────────────────────────────────────────────────────────────
 class LicenseFormDialog extends StatefulWidget {
   final List<Map<String, dynamic>> pharmacies;
   const LicenseFormDialog({required this.pharmacies});
@@ -575,128 +500,31 @@ class LicenseFormDialog extends StatefulWidget {
 
 class _LicenseFormDialogState extends State<LicenseFormDialog> {
   final _formKey = GlobalKey<FormState>();
-  final _pharmacyId = TextEditingController();
-  String _type = 'basic';
+  String? _pharmacyId;
+  String _type = 'standard';
   String _billingCycle = 'monthly';
-  int _durationDays = 30;
-  int _maxUsers = 1;
+  late int _durationDays = 30;
+  int _maxUsers = 3;
   int _maxBranches = 1;
   bool _saving = false;
 
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: _kSuperAdminSurface,
-      title:
-          const Text('Nouvelle licence', style: TextStyle(color: Colors.white)),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 600),
-        child: SingleChildScrollView(
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                DropdownButtonFormField<String>(
-                  value: _pharmacyId.text.isNotEmpty ? _pharmacyId.text : null,
-                  decoration: InputDecoration(labelText: 'Pharmacie'),
-                  items: widget.pharmacies
-                      .map<DropdownMenuItem<String>>(
-                        (p) => DropdownMenuItem<String>(
-                          value: p['id'] as String? ?? '',
-                          child: Text('${p['name']} (${p['slug']})'),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) => _pharmacyId.text = v ?? '',
-                  validator: (v) => v == null || v.isEmpty ? 'Requis' : null,
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: _type,
-                  decoration: InputDecoration(labelText: 'Type d\'abonnement'),
-                  items: [
-                    'basic',
-                    'gold',
-                    'trial',
-                    'standard',
-                    'professional',
-                    'enterprise'
-                  ]
-                      .map((t) => DropdownMenuItem(
-                            value: t,
-                            child: Text(t.toUpperCase(),
-                                style: TextStyle(
-                                    color: t == 'gold'
-                                        ? _kSuperAdminGoldLight
-                                        : Colors.white)),
-                          ))
-                      .toList(),
-                  onChanged: (v) => setState(() => _type = v!),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: _billingCycle,
-                  decoration:
-                      InputDecoration(labelText: 'Cycle de facturation'),
-                  items: ['monthly', 'annual']
-                      .map((c) => DropdownMenuItem(
-                            value: c,
-                            child: Text(c == 'monthly' ? 'Mensuel' : 'Annuel'),
-                          ))
-                      .toList(),
-                  onChanged: (v) => setState(() => _billingCycle = v!),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: _durationDays.toString(),
-                  decoration: InputDecoration(labelText: 'Durée (jours)'),
-                  keyboardType: TextInputType.number,
-                  onChanged: (v) => _durationDays = int.tryParse(v) ?? 30,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: _maxUsers.toString(),
-                  decoration: InputDecoration(labelText: 'Utilisateurs max'),
-                  keyboardType: TextInputType.number,
-                  onChanged: (v) => _maxUsers = int.tryParse(v) ?? 1,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: _maxBranches.toString(),
-                  decoration: InputDecoration(labelText: 'Succursales max'),
-                  keyboardType: TextInputType.number,
-                  onChanged: (v) => _maxBranches = int.tryParse(v) ?? 1,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Annuler')),
-        GradientButton(
-          label: 'Créer',
-          icon: Icons.add,
-          onPressed: _saving ? null : _save,
-          loading: _saving,
-        ),
-      ],
-    );
-  }
-
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_pharmacyId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sélectionnez une pharmacie')),
+      );
+      return;
+    }
     setState(() => _saving = true);
     final result = await ApiClient.instance.post('/licenses', body: {
-      'pharmacyId': _pharmacyId.text,
+      'pharmacy_id': _pharmacyId,
       'type': _type,
       'billing_cycle': _billingCycle,
       'duration_days': _durationDays,
       'max_users': _maxUsers,
       'max_branches': _maxBranches,
+      'status': 'active',
       'modules': {},
     });
     if (!mounted) return;
@@ -709,11 +537,161 @@ class _LicenseFormDialogState extends State<LicenseFormDialog> {
       );
     }
   }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: SaColors.surface,
+      insetPadding: const EdgeInsets.all(16),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: SaColors.border),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Nouvelle licence',
+                  style: TextStyle(
+                    color: SaColors.text,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                DropdownButtonFormField<String>(
+                  initialValue: _pharmacyId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Pharmacie *'),
+                  items: widget.pharmacies
+                      .map((p) => DropdownMenuItem<String>(
+                            value: '${p['id']}',
+                            child: Text(
+                              '${p['name']} (${p['slug']})',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ))
+                      .toList(),
+                  onChanged: (v) => setState(() => _pharmacyId = v),
+                  validator: (v) => v == null ? 'Pharmacie requise' : null,
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _type,
+                  decoration:
+                      const InputDecoration(labelText: 'Type de licence'),
+                  items: const [
+                    DropdownMenuItem(value: 'trial', child: Text('ESSAI (trial)')),
+                    DropdownMenuItem(
+                        value: 'standard', child: Text('STANDARD')),
+                    DropdownMenuItem(value: 'silver', child: Text('SILVER')),
+                    DropdownMenuItem(value: 'gold', child: Text('GOLD')),
+                    DropdownMenuItem(
+                        value: 'professional', child: Text('PROFESSIONAL')),
+                    DropdownMenuItem(
+                        value: 'enterprise', child: Text('ENTERPRISE')),
+                  ],
+                  onChanged: (v) => setState(() => _type = v ?? 'standard'),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: _billingCycle,
+                  decoration:
+                      const InputDecoration(labelText: 'Cycle de facturation'),
+                  items: const [
+                    DropdownMenuItem(value: 'monthly', child: Text('Mensuel')),
+                    DropdownMenuItem(value: 'annual', child: Text('Annuel')),
+                  ],
+                  onChanged: (v) {
+                    final cycle = v ?? 'monthly';
+                    setState(() {
+                      _billingCycle = cycle;
+                      _durationDays = cycle == 'annual' ? 365 : 30;
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: ValueKey('duration-$_durationDays'),
+                  initialValue: _durationDays.toString(),
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Durée (jours)',
+                    helperText: 'Entre 1 et 3660 jours',
+                  ),
+                  validator: (v) {
+                    final n = int.tryParse((v ?? '').trim());
+                    if (n == null || n <= 0 || n > 3660) {
+                      return 'Durée invalide';
+                    }
+                    return null;
+                  },
+                  onChanged: (v) => _durationDays = int.tryParse(v) ?? _durationDays,
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        initialValue: _maxUsers.toString(),
+                        keyboardType: TextInputType.number,
+                        decoration:
+                            const InputDecoration(labelText: 'Utilisateurs max'),
+                        onChanged: (v) =>
+                            _maxUsers = int.tryParse(v) ?? _maxUsers,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextFormField(
+                        initialValue: _maxBranches.toString(),
+                        keyboardType: TextInputType.number,
+                        decoration:
+                            const InputDecoration(labelText: 'Agences max'),
+                        onChanged: (v) =>
+                            _maxBranches = int.tryParse(v) ?? _maxBranches,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SaSecondaryButton(
+                        label: 'Annuler',
+                        icon: Icons.close,
+                        onPressed:
+                            _saving ? null : () => Navigator.pop(context, false),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SaPrimaryButton(
+                        label: 'Créer',
+                        icon: Icons.add,
+                        loading: _saving,
+                        onPressed: _save,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-/// ──────────────────────────────────────────────────────────────────────
-// RENEW DIALOG
-// ──────────────────────────────────────────────────────────────────────
 class RenewDialog extends StatefulWidget {
   const RenewDialog();
 
@@ -722,70 +700,84 @@ class RenewDialog extends StatefulWidget {
 }
 
 class _RenewDialogState extends State<RenewDialog> {
-  int _days = 30;
+  final _controller = TextEditingController(text: '30');
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final n = int.tryParse(_controller.text.trim());
+    if (n == null || n <= 0 || n > 3660) {
+      setState(() => _error = 'Entier entre 1 et 3660 requis');
+      return;
+    }
+    Navigator.pop(context, n);
+  }
+
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      backgroundColor: _kSuperAdminSurface,
-      title: const Text('Renouveler la licence'),
+      backgroundColor: SaColors.surface,
+      title: const Text(
+        'Renouveler la licence',
+        style: TextStyle(
+          color: SaColors.text,
+          fontSize: 17,
+          fontWeight: FontWeight.w900,
+        ),
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Nombre de jours de prolongation :'),
+          const Text(
+            'La nouvelle échéance part de la date d’expiration actuelle si elle '
+            'est future, sinon d’aujourd’hui.',
+            style: TextStyle(color: SaColors.textMuted, fontSize: 12),
+          ),
           const SizedBox(height: 12),
-          TextFormField(
-            initialValue: _days.toString(),
+          TextField(
+            controller: _controller,
+            autofocus: true,
             keyboardType: TextInputType.number,
-            onChanged: (v) => _days = int.tryParse(v) ?? 30,
+            decoration: InputDecoration(
+              labelText: 'Nombre de jours',
+              errorText: _error,
+            ),
+            onSubmitted: (_) => _submit(),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final preset in const [30, 90, 365])
+                SaSecondaryButton(
+                  label: '$preset j',
+                  dense: true,
+                  onPressed: () => setState(() {
+                    _controller.text = '$preset';
+                    _error = null;
+                  }),
+                ),
+            ],
           ),
         ],
       ),
       actions: [
         TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Annuler')),
-        GradientButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Annuler', style: TextStyle(color: SaColors.textSoft)),
+        ),
+        SaPrimaryButton(
           label: 'Renouveler',
           icon: Icons.refresh,
-          onPressed: () => Navigator.pop(context, _days),
+          onPressed: _submit,
         ),
       ],
     );
   }
-}
-
-/// ──────────────────────────────────────────────────────────────────────
-// THÈME
-// ──────────────────────────────────────────────────────────────────────
-const Color _kSuperAdminDark = AppColors.graphite;
-const Color _kSuperAdminSurface = AppColors.graphiteDark;
-const Color _kSuperAdminGold = AppColors.champagne;
-const Color _kSuperAdminGoldLight = AppColors.champagneLight;
-const Color _kSuperAdminAccent = AppColors.sageGreen;
-
-class ShellBackButton extends StatelessWidget {
-  const ShellBackButton({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-        icon: const Icon(Icons.arrow_back, color: Colors.white70),
-        onPressed: () => Navigator.of(context).pop());
-  }
-}
-
-class SubscriptionAppColors {
-  static const Color dark = Color(0xFF20272D);
-  static const Color surface = Color(0xFF1A1F24);
-  static const Color gold = Color(0xFFC6A76B);
-  static const Color goldLight = Color(0xFFE8D5B5);
-  static const Color accent = Color(0xFFA8C8B5);
-  static const LinearGradient goldGradient = LinearGradient(
-    colors: [Color(0xFFC6A76B), Color(0xFFE8D5B5)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-  static const Color success = Color(0xFFA8C8B5);
-  static const Color danger = AppColors.danger;
-  static const Color warning = Color(0xFFF59E0B);
-  static const Color info = Color(0xFF4299E1);
 }

@@ -1,379 +1,931 @@
 -- ============================================================================
 -- 20261223140000_session2_pharmacy_isolation_rls.sql
--- Session 2 : Isolation stricte des pharmacies sur les tables utilisateur.
--- VERSION CORRIGEE -- Aucune sous-requete sur public.users dans les politiques
--- RLS. Toutes les resolutions d'identite passent par des fonctions
--- SECURITY DEFINER qui contourment RLS (proprietaire = role avec BYPASSRLS).
+-- Session 2 — Isolation stricte multi-pharmacies (RLS)
 --
--- Objectifs :
---   * Un utilisateur de pharmacie A ne voit/ecrit que ses propres donnees.
---   * Un utilisateur ordinaire ne peut pas s'auto-promouvoir is_super_admin.
---   * Un utilisateur ordinaire ne peut pas changer son pharmacy_id.
---   * Le Super Admin conserve ses acces legitimes.
---   * Aucune recursivite RLS : pas de sous-requete sur public.users dans les
---     politiques ; utilisation de fonctions SECURITY DEFINER.
+-- Tables couvertes : public.users, public.user_sessions, public.audit_logs,
+--                    public.roles, public.role_permissions
+--
+-- Principes :
+--   * RLS active sur les cinq tables, politiques DISTINCTES par commande
+--     (SELECT / INSERT / UPDATE / DELETE), toutes réservées à `authenticated`.
+--   * Aucune sous-requête directe sur public.users/roles dans une politique :
+--     la résolution d'identité passe par des fonctions SECURITY DEFINER
+--     (search_path = '') détenues par un propriétaire qui contourne RLS
+--     (BYPASSRLS/superuser ou propriétaire des tables sans FORCE RLS).
+--   * L'identité est résolue comme l'Edge pharma-api : claim `sub` (auth.uid)
+--     puis email vérifié du JWT, avec refus en cas d'incohérence
+--     (IDENTITY_MISMATCH), de compte non actif, ou de pharmacie non active.
+--   * Les colonnes sensibles (is_super_admin, pharmacy_id, role_id, status,
+--     password_hash, pin_hash, two_factor_secret, ...) sont protégées par des
+--     triggers dédiés (une politique RLS ne peut pas lire NEW/OLD).
+--   * Les rôles système globaux (pharmacy_id IS NULL AND is_system = TRUE)
+--     restent lisibles par les utilisateurs actifs ; leurs écritures sont
+--     réservées au Super Admin.
+--   * Suppression ciblée des politiques obsolètes (tenant_isolation,
+--     *_pharmacy_isolation*, FOR ALL, ou basées sur app.pharmacy_id).
+--   * EXECUTE des fonctions : authenticated uniquement (jamais PUBLIC/anon).
+--
+-- Prérequis : 20261223120000_saas_foundation.sql (pharmacies.status inclut
+--              'archived') et schéma core (database/schema/002_core.sql).
+-- NON APPLIQUEE en production à ce stade (staging requis pour les tests réels).
 -- ============================================================================
 
 BEGIN;
 
 -- ----------------------------------------------------------------------------
--- 1. Fonctions auxiliaires SECURITY DEFINER
---    S'exécutent avec les privilegies du propriétaire. Si le propriétaire
---    est postgres/service_role (BYPASSRLS), elles contournent RLS et ne
---    provoquent aucune récursion sur public.users.
--- ============================================================================
+-- 0. Précontrôles bloquants (schéma et privilèges du propriétaire)
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_tbl text;
+  v_col text;
+  v_missing text := '';
+  v_owner_ok boolean := true;
+  v_force_rls boolean := false;
+  v_rolsuper boolean := false;
+  v_rolbypassrls boolean := false;
+  v_rec record;
+BEGIN
+  FOREACH v_tbl IN ARRAY ARRAY[
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+  ] LOOP
+    IF to_regclass(format('public.%I', v_tbl)) IS NULL THEN
+      v_missing := v_missing || format(' table=%s', v_tbl);
+    END IF;
+  END LOOP;
 
--- Résout le pharmacy_id de l'utilisateur authentifié (auth.uid()).
--- Retourne NULL si aucun utilisateur valide n'est trouvé.
-CREATE OR REPLACE FUNCTION public.fn_current_user_pharmacy_id()
+  FOREACH v_col IN ARRAY ARRAY[
+    'users.id', 'users.pharmacy_id', 'users.branch_id', 'users.role_id',
+    'users.status', 'users.is_super_admin', 'users.email',
+    'users.password_hash', 'users.pin_hash', 'users.two_factor_enabled',
+    'users.two_factor_secret', 'users.failed_attempts', 'users.locked_until',
+    'users.must_change_password',
+    'user_sessions.id', 'user_sessions.user_id', 'user_sessions.pharmacy_id',
+    'audit_logs.id', 'audit_logs.pharmacy_id', 'audit_logs.user_id',
+    'roles.id', 'roles.pharmacy_id', 'roles.code', 'roles.is_system',
+    'role_permissions.role_id', 'role_permissions.permission_code'
+  ] LOOP
+    IF NOT EXISTS (
+      SELECT 1
+      FROM information_schema.columns c
+      WHERE c.table_schema = 'public'
+        AND format('%s.%s', c.table_name, c.column_name) = v_col
+    ) THEN
+      v_missing := v_missing || format(' column=%s', v_col);
+    END IF;
+  END LOOP;
+
+  IF v_missing <> '' THEN
+    RAISE EXCEPTION 'Session2 RLS prérequis manquants:%', v_missing;
+  END IF;
+
+  IF to_regprocedure('auth.uid()') IS NULL
+     OR to_regprocedure('auth.jwt()') IS NULL THEN
+    RAISE EXCEPTION 'Session2 RLS : fonctions auth.uid()/auth.jwt() absentes';
+  END IF;
+
+  -- Le propriétaire des fonctions (current_user) sera propriétaire des
+  -- fonctions créées ci-dessous : il doit pouvoir contourner RLS.
+  SELECT r.rolsuper, r.rolbypassrls
+    INTO v_rolsuper, v_rolbypassrls
+    FROM pg_roles r
+   WHERE r.rolname = current_user;
+
+  FOR v_rec IN
+    SELECT c.relname, c.relforcerowsecurity,
+           pg_get_userbyid(c.relowner) AS owner
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+       AND c.relname IN (
+         'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+       )
+  LOOP
+    IF v_rec.owner <> current_user::text THEN
+      v_owner_ok := false;
+    END IF;
+    IF v_rec.relforcerowsecurity THEN
+      v_force_rls := true;
+    END IF;
+  END LOOP;
+
+  IF NOT (coalesce(v_rolsuper, false) OR coalesce(v_rolbypassrls, false)) THEN
+    IF NOT v_owner_ok OR v_force_rls THEN
+      RAISE EXCEPTION
+        'Session2 RLS : le proprietaire des fonctions (%) doit avoir BYPASSRLS/superuser ou etre proprietaire des 5 tables sans FORCE RLS',
+        current_user;
+    END IF;
+  END IF;
+END $$;
+
+-- ----------------------------------------------------------------------------
+-- 1. Fonctions d'identité et de périmètre (SECURITY DEFINER, search_path = '')
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.fn_current_app_user_id()
 RETURNS uuid
 LANGUAGE plpgsql
+STABLE
 SECURITY DEFINER
-SET search_path = pg_temp, public
+SET search_path = ''
 AS $$
 DECLARE
-    v_pharmacy_id uuid;
+  v_sub_text text;
+  v_sub uuid;
+  v_email text;
+  v_by_id public.users%ROWTYPE;
+  v_by_email public.users%ROWTYPE;
+  v_profile public.users%ROWTYPE;
 BEGIN
-    SELECT u.pharmacy_id INTO v_pharmacy_id
-    FROM public.users u
-    WHERE u.id = auth.uid();
-    RETURN v_pharmacy_id;
+  -- Résolution miroir de l'Edge pharma-api (computeVerified) :
+  --   1) claim `sub` (auth.uid) dans public.users.id ;
+  --   2) sinon email vérifié du JWT dans public.users.email (insensible casse) ;
+  --   3) cohérence id/email obligatoire (decideLoginProfile IDENTITY_MISMATCH).
+  v_sub_text := nullif(pg_catalog.btrim(coalesce(auth.jwt() ->> 'sub', '')), '');
+  IF v_sub_text IS NOT NULL
+     AND v_sub_text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    v_sub := v_sub_text::uuid;
+  END IF;
+  IF v_sub IS NULL THEN
+    v_sub := auth.uid();
+  END IF;
+
+  v_email := pg_catalog.lower(
+    nullif(pg_catalog.btrim(coalesce(auth.jwt() ->> 'email', '')), '')
+  );
+
+  IF v_sub IS NOT NULL THEN
+    SELECT u.* INTO v_by_id
+      FROM public.users u
+     WHERE u.id = v_sub
+     LIMIT 1;
+  END IF;
+
+  IF v_email IS NOT NULL THEN
+    SELECT u.* INTO v_by_email
+      FROM public.users u
+     WHERE pg_catalog.lower(u.email::text) = v_email
+     LIMIT 1;
+  END IF;
+
+  IF v_by_id.id IS NOT NULL
+     AND v_by_email.id IS NOT NULL
+     AND v_by_id.id <> v_by_email.id THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_by_id.id IS NOT NULL THEN
+    v_profile := v_by_id;
+  ELSIF v_by_email.id IS NOT NULL THEN
+    v_profile := v_by_email;
+  ELSE
+    RETURN NULL;
+  END IF;
+
+  -- Email du profil obligatoirement identique à l'email vérifié du jeton.
+  IF v_email IS NOT NULL
+     AND pg_catalog.lower(coalesce(v_profile.email::text, '')) <> v_email THEN
+    RETURN NULL;
+  END IF;
+
+  -- Tout compte non actif (inactive/locked) est refusé.
+  IF coalesce(v_profile.status, '') <> 'active' THEN
+    RETURN NULL;
+  END IF;
+
+  RETURN v_profile.id;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.fn_current_user_pharmacy_id() FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.fn_current_user_pharmacy_id() TO anon, authenticated;
-
--- Détermine si l'utilisateur authentifié est Super Admin.
--- Source de vérité : public.users.is_super_admin.
 CREATE OR REPLACE FUNCTION public.fn_current_user_is_super_admin()
 RETURNS boolean
-LANGUAGE plpgsql
+LANGUAGE sql
+STABLE
 SECURITY DEFINER
-SET search_path = pg_temp, public
+SET search_path = ''
 AS $$
-DECLARE
-    v_is_super_admin boolean;
-BEGIN
-    SELECT u.is_super_admin INTO v_is_super_admin
-    FROM public.users u
-    WHERE u.id = auth.uid();
-    RETURN COALESCE(v_is_super_admin, false);
-END;
+  SELECT coalesce(
+    (
+      SELECT u.is_super_admin IS TRUE
+        FROM public.users u
+       WHERE u.id = public.fn_current_app_user_id()
+       LIMIT 1
+    ),
+    false
+  );
 $$;
 
-REVOKE ALL ON FUNCTION public.fn_current_user_is_super_admin() FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.fn_current_user_is_super_admin() TO anon, authenticated;
-
--- Retourne la liste des role_id appartenant à la pharmacie de l'utilisateur
--- connecté. Utilisé pour filtrer role_permissions sans sous-requête sur roles
-// (qui a sa propre politique RLS).
-CREATE OR REPLACE FUNCTION public.fn_role_ids_in_current_pharmacy()
-RETURNS uuid[]
-LANGUAGE plpgsql
+CREATE OR REPLACE FUNCTION public.fn_current_user_pharmacy_id()
+RETURNS uuid
+LANGUAGE sql
+STABLE
 SECURITY DEFINER
-SET search_path = pg_temp, public
+SET search_path = ''
+AS $$
+  SELECT u.pharmacy_id
+    FROM public.users u
+    JOIN public.pharmacies p ON p.id = u.pharmacy_id
+   WHERE u.id = public.fn_current_app_user_id()
+     AND u.pharmacy_id IS NOT NULL
+     AND p.status IN ('active', 'trial')
+   LIMIT 1;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_current_user_is_pharmacy_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT CASE
+    WHEN public.fn_current_user_is_super_admin() THEN true
+    WHEN public.fn_current_user_pharmacy_id() IS NULL THEN false
+    ELSE EXISTS (
+      SELECT 1
+        FROM public.users u
+        JOIN public.roles r ON r.id = u.role_id
+       WHERE u.id = public.fn_current_app_user_id()
+         AND u.pharmacy_id = public.fn_current_user_pharmacy_id()
+         AND pg_catalog.lower(r.code) = 'pharmacy_admin'
+         AND (
+           r.pharmacy_id IS NULL
+           OR r.pharmacy_id = public.fn_current_user_pharmacy_id()
+         )
+    )
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_role_in_current_scope(p_role_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+      FROM public.roles r
+     WHERE r.id = p_role_id
+       AND public.fn_current_user_pharmacy_id() IS NOT NULL
+       AND (
+         (
+           r.pharmacy_id IS NOT NULL
+           AND r.pharmacy_id = public.fn_current_user_pharmacy_id()
+         )
+         OR (
+           r.pharmacy_id IS NULL
+           AND r.is_system IS TRUE
+         )
+       )
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_role_editable_by_current_user(p_role_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+      FROM public.roles r
+     WHERE r.id = p_role_id
+       AND public.fn_current_user_pharmacy_id() IS NOT NULL
+       AND r.pharmacy_id IS NOT NULL
+       AND r.pharmacy_id = public.fn_current_user_pharmacy_id()
+       AND r.is_system IS NOT TRUE
+  );
+$$;
+
+--############################################################################
+-- NE PAS UTILISER NEW/OLD DANS UNE POLITIQUE RLS : la protection des champs
+-- sensibles est portée par les triggers ci-dessous.
+--############################################################################
+CREATE OR REPLACE FUNCTION public.fn_guard_users_sensitive_write()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
 AS $$
 DECLARE
-    v_pharmacy_id uuid;
-    v_role_ids uuid[];
+  v_actor_id uuid;
+  v_is_super_admin boolean;
+  v_is_pharmacy_admin boolean;
+  v_role_pharmacy_id uuid;
+  v_role_code text;
 BEGIN
-    SELECT pharmacy_id INTO v_pharmacy_id
-    FROM public.users
-    WHERE id = auth.uid();
+  -- Les écritures serveur (Edge service_role, migrations, postgres) passent.
+  IF current_user NOT IN ('authenticated', 'anon') THEN
+    RETURN NEW;
+  END IF;
 
-    IF v_pharmacy_id IS NULL THEN
-        RETURN ARRAY[]::uuid[];
+  v_actor_id := public.fn_current_app_user_id();
+  IF v_actor_id IS NULL THEN
+    RAISE EXCEPTION 'Session2 RLS : identite applicative absente ou inactive'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_is_super_admin := public.fn_current_user_is_super_admin();
+  IF v_is_super_admin THEN
+    RETURN NEW;
+  END IF;
+
+  v_is_pharmacy_admin := public.fn_current_user_is_pharmacy_admin();
+
+  IF TG_OP = 'INSERT' THEN
+    IF NOT v_is_pharmacy_admin THEN
+      RAISE EXCEPTION 'Session2 RLS : creation utilisateur reservee au pharmacien administrateur'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.is_super_admin IS TRUE THEN
+      RAISE EXCEPTION 'Session2 RLS : is_super_admin interdit hors Super Admin'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.pharmacy_id IS DISTINCT FROM public.fn_current_user_pharmacy_id() THEN
+      RAISE EXCEPTION 'Session2 RLS : pharmacie cible differente de la pharmacie courante'
+        USING ERRCODE = '42501';
+    END IF;
+  ELSE
+    IF NEW.id IS DISTINCT FROM OLD.id THEN
+      RAISE EXCEPTION 'Session2 RLS : modification de l''identifiant utilisateur interdite'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.is_super_admin IS DISTINCT FROM OLD.is_super_admin THEN
+      RAISE EXCEPTION 'Session2 RLS : modification de is_super_admin interdite'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.pharmacy_id IS DISTINCT FROM OLD.pharmacy_id THEN
+      RAISE EXCEPTION 'Session2 RLS : modification de pharmacy_id interdite'
+        USING ERRCODE = '42501';
     END IF;
 
-    SELECT ARRAY_AGG(r.id) INTO v_role_ids
-    FROM public.roles r
-    WHERE r.pharmacy_id = v_pharmacy_id;
+    IF v_is_pharmacy_admin THEN
+      -- Le pharmacien administrateur ne peut pas modifier un compte hors de
+      -- sa pharmacie (RLS l'en empêche aussi) ni un compte Super Admin.
+      IF OLD.pharmacy_id IS DISTINCT FROM public.fn_current_user_pharmacy_id()
+         OR OLD.is_super_admin IS TRUE THEN
+        RAISE EXCEPTION 'Session2 RLS : compte hors périmètre'
+          USING ERRCODE = '42501';
+      END IF;
+      -- Les secrets/identifiants d'authentification restent gérés côté
+      -- serveur (Edge service_role) : jamais modifiables en direct.
+      IF NEW.password_hash IS DISTINCT FROM OLD.password_hash
+         OR NEW.pin_hash IS DISTINCT FROM OLD.pin_hash
+         OR NEW.two_factor_enabled IS DISTINCT FROM OLD.two_factor_enabled
+         OR NEW.two_factor_secret IS DISTINCT FROM OLD.two_factor_secret
+         OR NEW.failed_attempts IS DISTINCT FROM OLD.failed_attempts
+         OR NEW.locked_until IS DISTINCT FROM OLD.locked_until
+         OR NEW.must_change_password IS DISTINCT FROM OLD.must_change_password
+         OR NEW.email IS DISTINCT FROM OLD.email THEN
+        RAISE EXCEPTION 'Session2 RLS : modification de champ sensible interdite'
+          USING ERRCODE = '42501';
+      END IF;
+      IF NEW.status IS DISTINCT FROM OLD.status
+         AND NEW.status NOT IN ('active', 'inactive', 'locked') THEN
+        RAISE EXCEPTION 'Session2 RLS : statut utilisateur invalide'
+          USING ERRCODE = '22023';
+      END IF;
+    ELSE
+      -- Utilisateur ordinaire : uniquement son propre profil et uniquement
+      -- les champs non sensibles.
+      IF OLD.id IS DISTINCT FROM v_actor_id THEN
+        RAISE EXCEPTION 'Session2 RLS : modification d''un autre utilisateur interdite'
+          USING ERRCODE = '42501';
+      END IF;
+      IF NEW.role_id IS DISTINCT FROM OLD.role_id
+         OR NEW.branch_id IS DISTINCT FROM OLD.branch_id
+         OR NEW.status IS DISTINCT FROM OLD.status
+         OR NEW.email IS DISTINCT FROM OLD.email
+         OR NEW.password_hash IS DISTINCT FROM OLD.password_hash
+         OR NEW.pin_hash IS DISTINCT FROM OLD.pin_hash
+         OR NEW.two_factor_enabled IS DISTINCT FROM OLD.two_factor_enabled
+         OR NEW.two_factor_secret IS DISTINCT FROM OLD.two_factor_secret
+         OR NEW.failed_attempts IS DISTINCT FROM OLD.failed_attempts
+         OR NEW.locked_until IS DISTINCT FROM OLD.locked_until
+         OR NEW.must_change_password IS DISTINCT FROM OLD.must_change_password
+         OR NEW.is_super_admin IS DISTINCT FROM OLD.is_super_admin THEN
+        RAISE EXCEPTION 'Session2 RLS : modification de champ sensible interdite'
+          USING ERRCODE = '42501';
+      END IF;
+    END IF;
+  END IF;
 
-    RETURN COALESCE(v_role_ids, ARRAY[]::uuid[]);
+  -- Contrôle du rôle attribué (insertion ou changement de role_id) :
+  -- jamais le rôle super_admin, et rôle global système ou de la même pharmacie.
+  IF NEW.role_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.role_id IS DISTINCT FROM OLD.role_id) THEN
+    SELECT r.pharmacy_id, r.code
+      INTO v_role_pharmacy_id, v_role_code
+      FROM public.roles r
+     WHERE r.id = NEW.role_id
+     LIMIT 1;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Session2 RLS : role_id inconnu'
+        USING ERRCODE = '23503';
+    END IF;
+    IF pg_catalog.lower(v_role_code) = 'super_admin' THEN
+      RAISE EXCEPTION 'Session2 RLS : attribution du role super_admin interdite'
+        USING ERRCODE = '42501';
+    END IF;
+    IF v_role_pharmacy_id IS NOT NULL
+       AND v_role_pharmacy_id IS DISTINCT FROM NEW.pharmacy_id THEN
+      RAISE EXCEPTION 'Session2 RLS : role appartenant a une autre pharmacie'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN NEW;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.fn_role_ids_in_current_pharmacy() FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.fn_role_ids_in_current_pharmacy() TO anon, authenticated;
+CREATE OR REPLACE FUNCTION public.fn_guard_roles_write()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_actor_id uuid;
+  v_is_pharmacy_admin boolean;
+  v_code text;
+  v_system_codes constant text[] := ARRAY[
+    'super_admin', 'pharmacy_admin', 'pharmacist', 'assistant', 'cashier',
+    'stock_manager', 'accountant', 'employee', 'trainee', 'doctor'
+  ];
+BEGIN
+  IF current_user NOT IN ('authenticated', 'anon') THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  v_actor_id := public.fn_current_app_user_id();
+  IF v_actor_id IS NULL THEN
+    RAISE EXCEPTION 'Session2 RLS : identite applicative absente ou inactive'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF public.fn_current_user_is_super_admin() THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  v_is_pharmacy_admin := public.fn_current_user_is_pharmacy_admin();
+  IF NOT v_is_pharmacy_admin THEN
+    RAISE EXCEPTION 'Session2 RLS : ecriture des roles reservee au pharmacien administrateur'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.is_system IS TRUE
+       OR OLD.pharmacy_id IS DISTINCT FROM public.fn_current_user_pharmacy_id() THEN
+      RAISE EXCEPTION 'Session2 RLS : suppression de role systeme ou hors pharmacie interdite'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.id IS DISTINCT FROM OLD.id THEN
+      RAISE EXCEPTION 'Session2 RLS : modification de l''identifiant de role interdite'
+        USING ERRCODE = '42501';
+    END IF;
+    IF OLD.is_system IS TRUE
+       OR OLD.pharmacy_id IS DISTINCT FROM public.fn_current_user_pharmacy_id() THEN
+      RAISE EXCEPTION 'Session2 RLS : role systeme ou hors pharmacie non modifiable'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  v_code := pg_catalog.lower(coalesce(NEW.code, ''));
+  IF NEW.is_system IS TRUE THEN
+    RAISE EXCEPTION 'Session2 RLS : creation/modification de role systeme interdite'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_code = ANY (v_system_codes) THEN
+    RAISE EXCEPTION 'Session2 RLS : code de role systeme reserve (%)', v_code
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.pharmacy_id IS DISTINCT FROM public.fn_current_user_pharmacy_id() THEN
+    RAISE EXCEPTION 'Session2 RLS : role cible hors pharmacie courante'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
 
 -- ----------------------------------------------------------------------------
--- 2. Table public.users : isolation par pharmacie
+-- 2. RLS active + retrait ciblé des politiques obsolètes
 -- ----------------------------------------------------------------------------
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
-
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'users'
-          AND policyname = 'users_pharmacy_isolation'
-    ) THEN
-        DROP POLICY "users_pharmacy_isolation" ON public.users;
-    END IF;
-END $$;
-
-CREATE POLICY "users_pharmacy_isolation_select" ON public.users
-    FOR SELECT
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "users_pharmacy_isolation_insert" ON public.users
-    FOR INSERT
-    TO authenticated
-    WITH CHECK (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        AND NOT public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "users_pharmacy_isolation_update" ON public.users
-    FOR UPDATE
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    )
-    WITH CHECK (
-        -- Un utilisateur ordinaire ne peut pas changer son pharmacy_id
-        -- ni s'auto-promouvoir super_admin.
-        (
-            public.fn_current_user_is_super_admin()
-            OR (
-                pharmacy_id = public.fn_current_user_pharmacy_id()
-                AND NEW.pharmacy_id = OLD.pharmacy_id
-                AND NEW.is_super_admin = OLD.is_super_admin
-            )
-        )
-    );
-
-CREATE POLICY "users_pharmacy_isolation_delete" ON public.users
-    FOR DELETE
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
--- ----------------------------------------------------------------------------
--- 3. Table public.user_sessions : isolation par pharmacie (via pharmacy_id)
--- ----------------------------------------------------------------------------
 ALTER TABLE public.user_sessions ENABLE ROW LEVEL SECURITY;
-
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'user_sessions'
-          AND policyname = 'user_sessions_pharmacy_isolation'
-    ) THEN
-        DROP POLICY "user_sessions_pharmacy_isolation" ON public.user_sessions;
-    END IF;
-END $$;
-
-CREATE POLICY "user_sessions_pharmacy_isolation_select" ON public.user_sessions
-    FOR SELECT
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "user_sessions_pharmacy_isolation_insert" ON public.user_sessions
-    FOR INSERT
-    TO authenticated
-    WITH CHECK (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "user_sessions_pharmacy_isolation_update" ON public.user_sessions
-    FOR UPDATE
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    )
-    WITH CHECK (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "user_sessions_pharmacy_isolation_delete" ON public.user_sessions
-    FOR DELETE
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
--- ----------------------------------------------------------------------------
--- 4. Table public.audit_logs : isolation par pharmacie (colonne directe)
--- ----------------------------------------------------------------------------
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
-
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'audit_logs'
-          AND policyname = 'audit_logs_pharmacy_isolation'
-    ) THEN
-        DROP POLICY "audit_logs_pharmacy_isolation" ON public.audit_logs;
-    END IF;
-END $$;
-
-CREATE POLICY "audit_logs_pharmacy_isolation_select" ON public.audit_logs
-    FOR SELECT
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "audit_logs_pharmacy_isolation_insert" ON public.audit_logs
-    FOR INSERT
-    TO authenticated
-    WITH CHECK (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
--- audit_logs est en append-only : pas de UPDATE/DELETE pour les utilisateurs ordinaires.
--- Les politiques UPDATE/DELETE ne sont pas créées (accès réservé au système
--- et au Super Admin via des voies dédiées, pas via cette politique).
-
--- ----------------------------------------------------------------------------
--- 5. Table public.roles : isolation par pharmacie (colonne directe)
--- ----------------------------------------------------------------------------
 ALTER TABLE public.roles ENABLE ROW LEVEL SECURITY;
-
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'roles'
-          AND policyname = 'roles_pharmacy_isolation'
-    ) THEN
-        DROP POLICY "roles_pharmacy_isolation" ON public.roles;
-    END IF;
-END $$;
-
-CREATE POLICY "roles_pharmacy_isolation_select" ON public.roles
-    FOR SELECT
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "roles_pharmacy_isolation_insert" ON public.roles
-    FOR INSERT
-    TO authenticated
-    WITH CHECK (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        AND NOT public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "roles_pharmacy_isolation_update" ON public.roles
-    FOR UPDATE
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    )
-    WITH CHECK (
-        public.fn_current_user_is_super_admin()
-        OR (
-            pharmacy_id = public.fn_current_user_pharmacy_id()
-            AND NEW.pharmacy_id = OLD.pharmacy_id
-        )
-    );
-
-CREATE POLICY "roles_pharmacy_isolation_delete" ON public.roles
-    FOR DELETE
-    TO authenticated
-    USING (
-        pharmacy_id = public.fn_current_user_pharmacy_id()
-        OR public.fn_current_user_is_super_admin()
-    );
-
--- ----------------------------------------------------------------------------
--- 6. Table public.role_permissions : isolation par pharmacie via jointure roles
--- ----------------------------------------------------------------------------
 ALTER TABLE public.role_permissions ENABLE ROW LEVEL SECURITY;
 
 DO $$
+DECLARE
+  r record;
 BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'role_permissions'
-          AND policyname = 'role_permissions_pharmacy_isolation'
-    ) THEN
-        DROP POLICY "role_permissions_pharmacy_isolation" ON public.role_permissions;
-    END IF;
+  FOR r IN
+    SELECT p.tablename, p.policyname
+      FROM pg_policies p
+     WHERE p.schemaname = 'public'
+       AND p.tablename IN (
+         'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+       )
+       AND (
+         p.policyname LIKE 's2_%'
+         OR p.policyname = 'tenant_isolation'
+         OR p.policyname LIKE '%_pharmacy_isolation%'
+         OR p.cmd = 'ALL'
+         OR coalesce(p.qual, '') ILIKE '%app.pharmacy_id%'
+         OR coalesce(p.with_check, '') ILIKE '%app.pharmacy_id%'
+       )
+  LOOP
+    EXECUTE format('DROP POLICY %I ON public.%I', r.policyname, r.tablename);
+  END LOOP;
 END $$;
 
-CREATE POLICY "role_permissions_pharmacy_isolation_select" ON public.role_permissions
-    FOR SELECT
-    TO authenticated
-    USING (
-        role_id = ANY(public.fn_role_ids_in_current_pharmacy())
-        OR public.fn_current_user_is_super_admin()
-    );
+-- Fonction obsolète du brouillon Session 2 (plus référencée après le drop
+-- ciblé ci-dessus). DROP sans CASCADE : échoue si une dépendance subsiste.
+DROP FUNCTION IF EXISTS public.fn_role_ids_in_current_pharmacy();
 
-CREATE POLICY "role_permissions_pharmacy_isolation_insert" ON public.role_permissions
-    FOR INSERT
-    TO authenticated
-    WITH CHECK (
-        role_id = ANY(public.fn_role_ids_in_current_pharmacy())
-        AND NOT public.fn_current_user_is_super_admin()
-    );
-
-CREATE POLICY "role_permissions_pharmacy_isolation_update" ON public.role_permissions
-    FOR UPDATE
-    TO authenticated
-    USING (
-        role_id = ANY(public.fn_role_ids_in_current_pharmacy())
-        OR public.fn_current_user_is_super_admin()
+-- ----------------------------------------------------------------------------
+-- 3. Politiques public.users
+-- ----------------------------------------------------------------------------
+CREATE POLICY s2_users_select ON public.users
+  FOR SELECT
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
     )
-    WITH CHECK (
-        public.fn_current_user_is_super_admin()
-        OR (
-            role_id = ANY(public.fn_role_ids_in_current_pharmacy())
-        )
-    );
+  );
 
-CREATE POLICY "role_permissions_pharmacy_isolation_delete" ON public.role_permissions
-    FOR DELETE
-    TO authenticated
-    USING (
-        role_id = ANY(public.fn_role_ids_in_current_pharmacy())
-        OR public.fn_current_user_is_super_admin()
-    );
+CREATE POLICY s2_users_insert ON public.users
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND is_super_admin IS NOT TRUE
+    )
+  );
+
+CREATE POLICY s2_users_update ON public.users
+  FOR UPDATE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR id = public.fn_current_app_user_id()
+      )
+    )
+  )
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND is_super_admin IS NOT TRUE
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR id = public.fn_current_app_user_id()
+      )
+    )
+  );
+
+CREATE POLICY s2_users_delete ON public.users
+  FOR DELETE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND id <> public.fn_current_app_user_id()
+      AND is_super_admin IS NOT TRUE
+    )
+  );
+
+-- ----------------------------------------------------------------------------
+-- 4. Politiques public.user_sessions
+-- ----------------------------------------------------------------------------
+CREATE POLICY s2_user_sessions_select ON public.user_sessions
+  FOR SELECT
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR user_id = public.fn_current_app_user_id()
+      )
+    )
+  );
+
+CREATE POLICY s2_user_sessions_insert ON public.user_sessions
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR user_id = public.fn_current_app_user_id()
+      )
+    )
+  );
+
+CREATE POLICY s2_user_sessions_update ON public.user_sessions
+  FOR UPDATE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR user_id = public.fn_current_app_user_id()
+      )
+    )
+  )
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR user_id = public.fn_current_app_user_id()
+      )
+    )
+  );
+
+CREATE POLICY s2_user_sessions_delete ON public.user_sessions
+  FOR DELETE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR user_id = public.fn_current_app_user_id()
+      )
+    )
+  );
+
+-- ----------------------------------------------------------------------------
+-- 5. Politiques public.audit_logs (append-only : SELECT + INSERT seulement)
+--    Aucune politique UPDATE/DELETE -> refus par défaut pour authenticated.
+-- ----------------------------------------------------------------------------
+CREATE POLICY s2_audit_logs_select ON public.audit_logs
+  FOR SELECT
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND (
+        public.fn_current_user_is_pharmacy_admin()
+        OR user_id = public.fn_current_app_user_id()
+      )
+    )
+  );
+
+CREATE POLICY s2_audit_logs_insert ON public.audit_logs
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND user_id = public.fn_current_app_user_id()
+    )
+  );
+
+-- ----------------------------------------------------------------------------
+-- 6. Politiques public.roles (rôles globaux système lisibles, écriture
+--    réservée au Super Admin / pharmacien administrateur sur sa pharmacie)
+-- ----------------------------------------------------------------------------
+CREATE POLICY s2_roles_select ON public.roles
+  FOR SELECT
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND (
+        pharmacy_id = public.fn_current_user_pharmacy_id()
+        OR (pharmacy_id IS NULL AND is_system IS TRUE)
+      )
+    )
+  );
+
+CREATE POLICY s2_roles_insert ON public.roles
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND is_system IS NOT TRUE
+    )
+  );
+
+CREATE POLICY s2_roles_update ON public.roles
+  FOR UPDATE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND is_system IS NOT TRUE
+    )
+  )
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND is_system IS NOT TRUE
+    )
+  );
+
+CREATE POLICY s2_roles_delete ON public.roles
+  FOR DELETE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_current_user_pharmacy_id() IS NOT NULL
+      AND pharmacy_id = public.fn_current_user_pharmacy_id()
+      AND is_system IS NOT TRUE
+    )
+  );
+
+-- ----------------------------------------------------------------------------
+-- 7. Politiques public.role_permissions
+-- ----------------------------------------------------------------------------
+CREATE POLICY s2_role_permissions_select ON public.role_permissions
+  FOR SELECT
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR public.fn_role_in_current_scope(role_id)
+  );
+
+CREATE POLICY s2_role_permissions_insert ON public.role_permissions
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_role_editable_by_current_user(role_id)
+    )
+  );
+
+CREATE POLICY s2_role_permissions_update ON public.role_permissions
+  FOR UPDATE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_role_editable_by_current_user(role_id)
+    )
+  )
+  WITH CHECK (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_role_editable_by_current_user(role_id)
+    )
+  );
+
+CREATE POLICY s2_role_permissions_delete ON public.role_permissions
+  FOR DELETE
+  TO authenticated
+  USING (
+    public.fn_current_user_is_super_admin()
+    OR (
+      public.fn_current_user_is_pharmacy_admin()
+      AND public.fn_role_editable_by_current_user(role_id)
+    )
+  );
+
+-- ----------------------------------------------------------------------------
+-- 8. Triggers de protection des champs sensibles / rôles
+-- ----------------------------------------------------------------------------
+DROP TRIGGER IF EXISTS trg_s2_guard_users_sensitive_write ON public.users;
+CREATE TRIGGER trg_s2_guard_users_sensitive_write
+  BEFORE INSERT OR UPDATE ON public.users
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_guard_users_sensitive_write();
+
+DROP TRIGGER IF EXISTS trg_s2_guard_roles_write ON public.roles;
+CREATE TRIGGER trg_s2_guard_roles_write
+  BEFORE INSERT OR UPDATE OR DELETE ON public.roles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_guard_roles_write();
+
+-- ----------------------------------------------------------------------------
+-- 9. Privilèges tables et fonctions (moindre privilège)
+-- ----------------------------------------------------------------------------
+REVOKE ALL ON TABLE public.users, public.user_sessions, public.audit_logs,
+  public.roles, public.role_permissions FROM PUBLIC, anon;
+
+-- Journal d'audit strictement append-only pour les utilisateurs applicatifs.
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs
+  FROM authenticated;
+
+-- Privilèges explicites pour authenticated (RLS reste le filtre).
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.users, public.user_sessions, public.roles, public.role_permissions
+  TO authenticated;
+GRANT SELECT, INSERT ON TABLE public.audit_logs TO authenticated;
+
+DO $$
+BEGIN
+  IF to_regclass('public.audit_logs_id_seq') IS NOT NULL THEN
+    GRANT USAGE, SELECT ON SEQUENCE public.audit_logs_id_seq TO authenticated;
+  END IF;
+END $$;
+
+-- Le serveur Edge (service_role) doit conserver ses accès malgré le REVOKE
+-- PUBLIC/anon : la RLS ne s'applique pas à service_role (BYPASSRLS).
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    GRANT ALL PRIVILEGES ON TABLE
+      public.users, public.user_sessions, public.audit_logs,
+      public.roles, public.role_permissions
+      TO service_role;
+    IF to_regclass('public.audit_logs_id_seq') IS NOT NULL THEN
+      GRANT USAGE, SELECT ON SEQUENCE public.audit_logs_id_seq
+        TO service_role;
+    END IF;
+  END IF;
+END $$;
+
+REVOKE ALL ON FUNCTION public.fn_current_app_user_id() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_current_user_is_super_admin() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_current_user_pharmacy_id() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_current_user_is_pharmacy_admin() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_role_in_current_scope(uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_role_editable_by_current_user(uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_guard_users_sensitive_write() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_guard_roles_write() FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION public.fn_current_app_user_id() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_current_user_is_super_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_current_user_pharmacy_id() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_current_user_is_pharmacy_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_role_in_current_scope(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_role_editable_by_current_user(uuid) TO authenticated;
 
 COMMIT;
 
 -- ============================================================================
--- VERIFICATION : lister les politiques actives sur ces tables
+-- VÉRIFICATION RAPIDE (lecture seule)
 -- ============================================================================
-SELECT
-    schemaname,
-    tablename,
-    policyname,
-    roles,
-    cmd,
-    qual
-FROM pg_policies
-WHERE schemaname = 'public'
-  AND tablename IN ('users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions')
-ORDER BY tablename, policyname;
-
--- ============================================================================
--- PLAN DE RETOUR ARRIERE (reversibilite) :
---   Restaurer les anciennes politiques si elles existaient avant.
---   Les fonctions SECURITY DEFINER restent utilisables par d'autres politiques.
---   Ne pas désactiver aveuglément RLS : vérifier d'abord l'état initial.
--- ============================================================================
+SELECT schemaname, tablename, policyname, roles, cmd
+  FROM pg_policies
+ WHERE schemaname = 'public'
+   AND tablename IN (
+     'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+   )
+ ORDER BY tablename, policyname;

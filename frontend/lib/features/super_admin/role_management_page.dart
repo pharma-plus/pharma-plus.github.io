@@ -20,7 +20,8 @@ import '../shell/shell_nav.dart';
 
 /// Page de gestion des rôles et permissions (Super Admin)
 class RoleManagementPage extends StatefulWidget {
-  const RoleManagementPage({super.key});
+  final bool embedded;
+  const RoleManagementPage({super.key, this.embedded = false});
 
   @override
   State<RoleManagementPage> createState() => _RoleManagementPageState();
@@ -32,6 +33,34 @@ class _RoleManagementPageState extends State<RoleManagementPage> {
   @override
   Widget build(BuildContext context) {
     final locale = context.watch<AuthStore>().locale;
+    if (widget.embedded) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    S.t('roleManagement', locale),
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Actualiser',
+                  onPressed: () => _bodyKey.currentState?.reload(),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: RoleManagementBody(key: _bodyKey)),
+        ],
+      );
+    }
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(

@@ -1,379 +1,595 @@
 /// ========================================================================
-/// PHARMA+ — SUPER ADMIN : SHELL NAVIGATION (Menu principal)
+/// PHARMA+ — SUPER ADMIN : SHELL NAVIGATION
+/// Portail unifié graphite / émeraude / champagne, responsive mobile/desktop.
 /// ========================================================================
-/// Navigation laterale avec tous les modules Super Admin :
-/// Dashboard, Pharmacies, Utilisateurs, Abonnements, WhatsApp,
-/// Chatbot, CRM/Support, Rapports, Monitoring, Paramètres.
-/// ========================================================================
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../../../core/l10n/strings.dart';
-import '../../../core/services/api_client.dart';
-import '../../../core/services/auth_store.dart';
-import '../../../core/theme/colors.dart';
-import '../../../core/theme/colors.dart' as core_colors;
-import '../../../core/widgets/glass_card.dart';
-import '../../../core/widgets/gradient_button.dart';
-import 'super_admin_dashboard.dart';
-import 'super_admin_portal.dart';
-import 'subscription_management.dart';
-import 'whatsapp_management.dart';
+
+import '../../core/services/api_client.dart';
+import '../../core/services/auth_store.dart';
 import 'chatbot_management.dart';
 import 'crm_support.dart';
 import 'reports_monitoring.dart';
-import 'settings_security.dart';
-import 'users_management_page.dart';
 import 'role_management_page.dart';
+import 'sa_theme.dart';
+import 'settings_security.dart';
+import 'subscription_management.dart';
+import 'super_admin_dashboard.dart';
+import 'super_admin_portal.dart';
+import 'users_management_page.dart';
+import 'whatsapp_management.dart';
 
-/// Items de navigation Super Admin
-class _NavItem {
+class _SaNavItem {
   final String id;
+  final String group;
   final String label;
+  final String subtitle;
   final IconData icon;
-  final Color color;
-  final Widget page;
-  _NavItem(
-      {required this.id,
-      required this.label,
-      required this.icon,
-      required this.color,
-      required this.page});
+  final Color accent;
+  const _SaNavItem({
+    required this.id,
+    required this.group,
+    required this.label,
+    required this.subtitle,
+    required this.icon,
+    required this.accent,
+  });
 }
 
+const List<_SaNavItem> _saItems = [
+  _SaNavItem(
+    id: 'dashboard',
+    group: 'Pilotage',
+    label: 'Tableau de bord',
+    subtitle: 'Vue globale temps réel',
+    icon: Icons.space_dashboard_outlined,
+    accent: SaColors.gold,
+  ),
+  _SaNavItem(
+    id: 'pharmacies',
+    group: 'Pilotage',
+    label: 'Pharmacies',
+    subtitle: 'Cycle de vie & statistiques',
+    icon: Icons.local_pharmacy_outlined,
+    accent: SaColors.emerald,
+  ),
+  _SaNavItem(
+    id: 'subscriptions',
+    group: 'Clients & revenus',
+    label: 'Abonnements & licences',
+    subtitle: 'Plans, renouvellements, statuts',
+    icon: Icons.workspace_premium_outlined,
+    accent: SaColors.gold,
+  ),
+  _SaNavItem(
+    id: 'users',
+    group: 'Clients & revenus',
+    label: 'Utilisateurs',
+    subtitle: 'Comptes & accès',
+    icon: Icons.group_outlined,
+    accent: SaColors.info,
+  ),
+  _SaNavItem(
+    id: 'roles',
+    group: 'Clients & revenus',
+    label: 'Rôles & permissions',
+    subtitle: 'Matrice RBAC',
+    icon: Icons.admin_panel_settings_outlined,
+    accent: SaColors.emerald,
+  ),
+  _SaNavItem(
+    id: 'crm',
+    group: 'Relation client',
+    label: 'CRM & Support',
+    subtitle: 'Prospects, tickets, factures',
+    icon: Icons.support_agent_outlined,
+    accent: SaColors.warning,
+  ),
+  _SaNavItem(
+    id: 'whatsapp',
+    group: 'Relation client',
+    label: 'WhatsApp',
+    subtitle: 'Canal de messagerie',
+    icon: Icons.chat_outlined,
+    accent: SaColors.emerald,
+  ),
+  _SaNavItem(
+    id: 'chatbot',
+    group: 'Relation client',
+    label: 'Chatbot IA',
+    subtitle: 'Assistant & transfert humain',
+    icon: Icons.smart_toy_outlined,
+    accent: SaColors.info,
+  ),
+  _SaNavItem(
+    id: 'reports',
+    group: 'Système',
+    label: 'Rapports & monitoring',
+    subtitle: 'Exports & santé technique',
+    icon: Icons.monitor_heart_outlined,
+    accent: SaColors.emerald,
+  ),
+  _SaNavItem(
+    id: 'settings',
+    group: 'Système',
+    label: 'Paramètres & sécurité',
+    subtitle: 'Configuration de la plateforme',
+    icon: Icons.settings_outlined,
+    accent: SaColors.gold,
+  ),
+];
+
 class SuperAdminShell extends StatefulWidget {
-  const SuperAdminShell({super.key});
+  final String initialSection;
+  const SuperAdminShell({super.key, this.initialSection = 'dashboard'});
 
   @override
   State<SuperAdminShell> createState() => _SuperAdminShellState();
 }
 
 class _SuperAdminShellState extends State<SuperAdminShell> {
-  String _selected = 'dashboard';
-  Map<String, dynamic>? _globalStats;
-
-  final List<_NavItem> _items = [];
+  late String _selected;
+  int _refreshTick = 0;
+  Map<String, dynamic>? _stats;
+  bool _statsLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _buildItems();
+    _selected = _saItems.any((i) => i.id == widget.initialSection)
+        ? widget.initialSection
+        : 'dashboard';
     _loadStats();
   }
 
-  void _buildItems() {
-    _items
-      ..add(_NavItem(
-          id: 'dashboard',
-          label: 'Tableau de bord',
-          icon: Icons.dashboard,
-          color: _kSuperAdminGold,
-          page: const SuperAdminDashboardPage()))
-      ..add(_NavItem(
-          id: 'pharmacies',
-          label: 'Pharmacies',
-          icon: Icons.local_pharmacy,
-          color: _kSuperAdminAccent,
-          page: const SuperAdminPortal()))
-      ..add(_NavItem(
-          id: 'users',
-          label: 'Utilisateurs',
-          icon: Icons.people,
-          color: Colors.blue,
-          page: const UsersManagementPage()))
-      ..add(_NavItem(
-          id: 'subscriptions',
-          label: 'Abonnements',
-          icon: Icons.payment,
-          color: _kSuperAdminGoldLight,
-          page: const SubscriptionManagementPage()))
-      ..add(_NavItem(
-          id: 'whatsapp',
-          label: 'WhatsApp',
-          icon: Icons.chat,
-          color: Colors.green,
-          page: const WhatsAppManagementPage()))
-      ..add(_NavItem(
-          id: 'chatbot',
-          label: 'Chatbot IA',
-          icon: Icons.smart_toy,
-          color: Colors.purple,
-          page: const ChatbotManagementPage()))
-      ..add(_NavItem(
-          id: 'crm',
-          label: 'CRM / Support',
-          icon: Icons.support_agent,
-          color: Colors.orange,
-          page: const CRMSupportPage()))
-      ..add(_NavItem(
-          id: 'roles',
-          label: 'Rôles & Permissions',
-          icon: Icons.admin_panel_settings,
-          color: Colors.purple,
-          page: const RoleManagementPage()))
-      ..add(_NavItem(
-          id: 'reports',
-          label: 'Rapports / Monitoring',
-          icon: Icons.assignment,
-          color: Colors.teal,
-          page: const ReportsMonitoringPage()))
-      ..add(_NavItem(
-          id: 'settings',
-          label: 'Paramètres / Securite',
-          icon: Icons.settings,
-          color: Colors.pink,
-          page: const SettingsSecurityPage()));
-  }
+  _SaNavItem get _current => _saItems.firstWhere(
+        (i) => i.id == _selected,
+        orElse: () => _saItems.first,
+      );
 
   Future<void> _loadStats() async {
+    if (_statsLoading) return;
+    _statsLoading = true;
     try {
       final r = await ApiClient.instance.get('/superadmin/dashboard-stats');
-      if (!mounted) return;
-      setState(() =>
-          _globalStats = r.success ? (r.data as Map<String, dynamic>?) : null);
-    } catch (_) {}
+      if (mounted && r.success && r.data is Map) {
+        setState(() => _stats = Map<String, dynamic>.from(r.data as Map));
+      }
+    } catch (_) {
+      // Indicateur secondaire : pas d'erreur bloquante dans le shell.
+    } finally {
+      _statsLoading = false;
+    }
   }
 
-  Widget _buildItem(_NavItem item) {
-    final isSelected = _selected == item.id;
+  void _go(String id) {
+    if (!_saItems.any((i) => i.id == id)) return;
+    if (Navigator.of(context).canPop()) {
+      // Le shell est racine : aucun push ne doit être dépilé ici.
+    }
+    setState(() {
+      _selected = id;
+      _refreshTick++;
+    });
+    _loadStats();
+  }
+
+  void _refreshCurrent() {
+    setState(() => _refreshTick++);
+    _loadStats();
+  }
+
+  Widget _buildPage() {
+    final Widget page;
+    switch (_selected) {
+      case 'pharmacies':
+        page = const SuperAdminPortal();
+        break;
+      case 'subscriptions':
+        page = const SubscriptionManagementPage();
+        break;
+      case 'users':
+        page = const UsersManagementPage(embedded: true);
+        break;
+      case 'roles':
+        page = const RoleManagementPage(embedded: true);
+        break;
+      case 'crm':
+        page = const CRMSupportPage();
+        break;
+      case 'whatsapp':
+        page = const WhatsAppManagementPage();
+        break;
+      case 'chatbot':
+        page = const ChatbotManagementPage();
+        break;
+      case 'reports':
+        page = const ReportsMonitoringPage();
+        break;
+      case 'settings':
+        page = const SettingsSecurityPage();
+        break;
+      default:
+        page = const SuperAdminDashboardPage();
+    }
+    return KeyedSubtree(
+      key: ValueKey('$_selected-$_refreshTick'),
+      child: page,
+    );
+  }
+
+  Widget _sidebar({required bool inDrawer}) {
+    final user = context.watch<AuthStore>().user;
+    final groups = <String>[];
+    for (final item in _saItems) {
+      if (!groups.contains(item.group)) groups.add(item.group);
+    }
+    final ph = (_stats?['pharmacies'] as Map?) ?? const {};
+    return Container(
+      decoration: const BoxDecoration(
+        color: SaColors.sidebar,
+        border: Border(right: BorderSide(color: SaColors.border)),
+      ),
+      child: SafeArea(
+        right: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 18, 14, 14),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [SaColors.goldSoft, SaColors.gold],
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.shield_rounded,
+                        color: Color(0xFF1A1F24), size: 21),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'PHARMA+',
+                          style: TextStyle(
+                            color: SaColors.text,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 16,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                        Text(
+                          'CONSOLE SUPER ADMIN',
+                          style: TextStyle(
+                            color: SaColors.gold,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (inDrawer)
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close, color: SaColors.textMuted),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: SaColors.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: SaColors.border),
+                ),
+                child: Row(
+                  children: [
+                    const SaIconBadge(
+                      icon: Icons.local_pharmacy_outlined,
+                      color: SaColors.emerald,
+                      size: 32,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${ph['total'] ?? '—'} pharmacies',
+                            style: const TextStyle(
+                              color: SaColors.text,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            '${ph['active'] ?? '—'} actives · ${ph['suspended'] ?? '—'} suspendues',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: SaColors.textMuted,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 16),
+                children: [
+                  for (final group in groups) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 14, 10, 6),
+                      child: Text(
+                        group.toUpperCase(),
+                        style: const TextStyle(
+                          color: SaColors.textMuted,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.2,
+                        ),
+                      ),
+                    ),
+                    for (final item in _saItems.where((i) => i.group == group))
+                      _navTile(item),
+                  ],
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              decoration: const BoxDecoration(
+                border: Border(top: BorderSide(color: SaColors.border)),
+              ),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 17,
+                    backgroundColor: SaColors.emerald.withValues(alpha: 0.18),
+                    child: Text(
+                      user?.initials ?? 'SA',
+                      style: const TextStyle(
+                        color: SaColors.emeraldSoft,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          user?.fullName ?? 'Super Admin',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: SaColors.text,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          user?.email ?? '',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: SaColors.textMuted,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Déconnexion',
+                    onPressed: () => context.read<AuthStore>().signOut(),
+                    icon: const Icon(Icons.logout,
+                        color: SaColors.textMuted, size: 18),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _navTile(_SaNavItem item) {
+    final selected = item.id == _selected;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.only(bottom: 3),
       child: Material(
-        color: isSelected
-            ? item.color.withValues(alpha: 0.15)
+        color: selected
+            ? item.accent.withValues(alpha: 0.12)
             : Colors.transparent,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(11),
         child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => setState(() => _selected = item.id),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          borderRadius: BorderRadius.circular(11),
+          onTap: () {
+            if (Navigator.of(context).canPop() && _isDrawerOpen()) {
+              Navigator.pop(context);
+            }
+            _go(item.id);
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: selected
+                    ? item.accent.withValues(alpha: 0.28)
+                    : Colors.transparent,
+              ),
+            ),
             child: Row(
               children: [
                 Container(
-                  width: 40,
-                  height: 40,
+                  width: 30,
+                  height: 30,
                   decoration: BoxDecoration(
-                    color: isSelected
-                        ? item.color
-                        : Colors.white.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(10),
+                    color: selected
+                        ? item.accent.withValues(alpha: 0.2)
+                        : SaColors.surface,
+                    borderRadius: BorderRadius.circular(9),
                   ),
-                  child: Icon(item.icon,
-                      color: isSelected ? AppColors.graphite : Colors.white70,
-                      size: 20),
+                  child: Icon(
+                    item.icon,
+                    size: 16,
+                    color: selected ? item.accent : SaColors.textMuted,
+                  ),
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: Text(item.label,
-                      style: TextStyle(
-                        color: isSelected ? Colors.white : Colors.white70,
-                        fontWeight:
-                            isSelected ? FontWeight.w800 : FontWeight.w600,
-                        fontSize: 15,
-                      )),
+                  child: Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected ? SaColors.text : SaColors.textSoft,
+                      fontSize: 12.5,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                    ),
+                  ),
                 ),
+                if (selected)
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: item.accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  bool _isDrawerOpen() {
+    final scope = Scaffold.maybeOf(context);
+    return scope?.isDrawerOpen ?? false;
   }
 
   @override
   Widget build(BuildContext context) {
-    final ph = (_globalStats?['pharmacies'] as Map? ?? {});
-    final lic = (_globalStats?['licenses'] as Map? ?? {});
-    // Responsive : sous 800 px (smartphone / petite tablette), la sidebar
-    // 280 px devient un drawer — le portail SA reste utilisable en portrait
-    // au lieu d'un Row qui déborde de l'écran (le "nouveau dashboard invisible"
-    // sur téléphone). Au-dessus de 800 px : layout PC inchangé.
-    final compact = MediaQuery.sizeOf(context).width < 800;
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 1024;
+    final page = _buildPage();
 
-    final sidebar = Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [AppColors.graphite, AppColors.graphiteDark],
-        ),
-      ),
-      child: Column(
-        children: [
-          // Header
-          Container(
-            height: 120,
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    gradient: core_colors.AppColors.goldGradient,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.shield,
-                      color: AppColors.graphite, size: 22),
-                ),
-                const SizedBox(height: 12),
-                const Text('PHARMA+',
-                    style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 18,
-                        letterSpacing: 1)),
-                const SizedBox(height: 4),
-                Text('Super Admin',
-                    style: TextStyle(
-                        color: _kSuperAdminGold,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700)),
-              ],
-            ),
-          ),
-          // Stats rapides
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('APERÇU',
-                    style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1)),
-                const SizedBox(height: 12),
-                _MiniStat('Pharmacies', '${ph['total'] ?? 0}',
-                    Icons.local_pharmacy, Colors.white),
-                const SizedBox(height: 10),
-                _MiniStat('Licences actives', '${lic['active'] ?? 0}',
-                    Icons.verified, Colors.green),
-                const SizedBox(height: 10),
-                _MiniStat('Suspendues', '${ph['suspended'] ?? 0}', Icons.block,
-                    Colors.orange),
-              ],
-            ),
-          ),
-          const Divider(color: Colors.white12, height: 1),
-          // Navigation
-          Expanded(
-            child: ListView(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
-                  child: Text('NAVIGATION',
-                      style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1)),
-                ),
-                ..._items.map((item) => _buildItem(item)).toList(),
-              ],
-            ),
-          ),
-          // Déconnexion
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: GradientButton(
-              label: 'Déconnexion',
-              icon: Icons.logout,
-              onPressed: () => context.read<AuthStore>().signOut(),
-              fullWidth: true,
-            ),
-          ),
-          const SizedBox(height: 20),
-        ],
-      ),
-    );
-
-    if (compact) {
-      return Scaffold(
-        backgroundColor: _kSuperAdminDark,
-        appBar: AppBar(
-          backgroundColor: _kSuperAdminDark,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          title: Row(
+    return Theme(
+      data: buildSuperAdminTheme(),
+      child: SuperAdminNavScope(
+        current: _selected,
+        go: _go,
+        child: Scaffold(
+          backgroundColor: SaColors.bg,
+          drawer: compact
+              ? Drawer(
+                  width: 282,
+                  backgroundColor: SaColors.sidebar,
+                  child: _sidebar(inDrawer: true),
+                )
+              : null,
+          body: Row(
             children: [
-              const Icon(Icons.shield, color: _kSuperAdminGold, size: 20),
-              const SizedBox(width: 8),
-              Text(
-                _items
-                    .firstWhere((i) => i.id == _selected,
-                        orElse: () => _items.first)
-                    .label,
-                style:
-                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+              if (!compact) SizedBox(width: 262, child: _sidebar(inDrawer: false)),
+              Expanded(
+                child: Column(
+                  children: [
+                    _topBar(compact),
+                    Expanded(child: page),
+                  ],
+                ),
               ),
             ],
           ),
         ),
-        drawer: Drawer(
-            backgroundColor: _kSuperAdminDark, child: SafeArea(child: sidebar)),
-        body: SafeArea(child: _buildPage(_selected)),
-      );
-    }
-
-    return Scaffold(
-      backgroundColor: _kSuperAdminDark,
-      body: Row(
-        children: [
-          // Sidebar
-          Container(
-            width: 280,
-            decoration: BoxDecoration(
-              border: Border(
-                  right:
-                      BorderSide(color: Colors.white.withValues(alpha: 0.05))),
-            ),
-            child: sidebar,
-          ),
-          // Contenu principal
-          Expanded(
-            child: _buildPage(_selected),
-          ),
-        ],
       ),
     );
   }
 
-  Widget _buildPage(String id) {
-    final item =
-        _items.firstWhere((i) => i.id == id, orElse: () => _items.first);
-    return item.page;
-  }
-
-  Widget _MiniStat(String label, String value, IconData icon, Color color) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+  Widget _topBar(bool compact) {
+    final item = _current;
+    return Container(
+      height: 64,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: const BoxDecoration(
+        color: SaColors.bg,
+        border: Border(bottom: BorderSide(color: SaColors.border)),
+      ),
       child: Row(
         children: [
-          Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(8)),
-              child: Icon(icon, color: color, size: 16)),
-          const SizedBox(width: 10),
+          if (compact)
+            Builder(
+              builder: (ctx) => IconButton(
+                tooltip: 'Menu',
+                onPressed: () => Scaffold.of(ctx).openDrawer(),
+                icon: const Icon(Icons.menu, color: SaColors.text),
+              ),
+            ),
           Expanded(
             child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label,
-                    style: TextStyle(color: Colors.white60, fontSize: 11)),
-                Text(value,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16)),
+                Text(
+                  'Super Admin  /  ${item.group}',
+                  style: const TextStyle(
+                    color: SaColors.textMuted,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  item.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: SaColors.text,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
               ],
             ),
+          ),
+          if (!compact)
+            SaPill(
+              label: 'Session chiffrée',
+              color: SaColors.emerald,
+              icon: Icons.lock_outline,
+              dense: true,
+            ),
+          const SizedBox(width: 8),
+          IconButton(
+            tooltip: 'Actualiser',
+            onPressed: _refreshCurrent,
+            icon: const Icon(Icons.refresh, color: SaColors.textSoft, size: 20),
           ),
         ],
       ),
@@ -381,21 +597,14 @@ class _SuperAdminShellState extends State<SuperAdminShell> {
   }
 }
 
-/// ──────────────────────────────────────────────────────────────────────
-// THÈME SUPER ADMIN
-// ──────────────────────────────────────────────────────────────────────
-const Color _kSuperAdminDark = AppColors.graphite;
-const Color _kSuperAdminSurface = AppColors.graphiteDark;
-const Color _kSuperAdminGold = AppColors.champagne;
-const Color _kSuperAdminGoldLight = AppColors.champagneLight;
-const Color _kSuperAdminAccent = AppColors.sageGreen;
-
+/// Conservé pour compatibilité avec les anciens imports.
 class ShellBackButton extends StatelessWidget {
   const ShellBackButton({super.key});
   @override
   Widget build(BuildContext context) {
     return IconButton(
-        icon: const Icon(Icons.arrow_back, color: Colors.white70),
-        onPressed: () => Navigator.of(context).pop());
+      icon: const Icon(Icons.arrow_back, color: SaColors.textSoft),
+      onPressed: () => Navigator.of(context).maybePop(),
+    );
   }
 }

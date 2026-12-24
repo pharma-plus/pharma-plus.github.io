@@ -1,39 +1,12 @@
 /// ========================================================================
-/// PHARMA+ — SUPER ADMIN DASHBOARD
+/// PHARMA+ — SUPER ADMIN : TABLEAU DE BORD
+/// Données réelles uniquement (aucun chiffre fictif).
 /// ========================================================================
-
-import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
-import 'package:provider/provider.dart';
-import '../../../core/l10n/strings.dart';
-import '../../../core/services/api_client.dart';
-import '../../../core/services/auth_store.dart';
-import '../../../core/theme/colors.dart';
-import '../../../core/widgets/glass_card.dart';
-import '../../../core/widgets/marble_texture.dart';
-import '../../../core/widgets/gradient_button.dart';
-import '../../../core/widgets/shared/app_search_field.dart';
-import '../../../core/widgets/status_chip.dart';
-import '../shell/shell_nav.dart';
 
-const Color _kSuperAdminDark = AppColors.graphite;
-const Color _kSuperAdminSurface = AppColors.graphiteDark;
-
-// Helpers écritures adaptatives (blanc sur graphite / encre sur marbre),
-// partagés par toutes les classes de ce fichier.
-Color _txt(BuildContext c) => Theme.of(c).brightness == Brightness.dark
-    ? Colors.white
-    : AppColors.inkDark;
-Color _txtSoft(BuildContext c) => Theme.of(c).brightness == Brightness.dark
-    ? Colors.white70
-    : AppColors.inkDarkLight;
-Color _txtMuted(BuildContext c) => Theme.of(c).brightness == Brightness.dark
-    ? Colors.white60
-    : AppColors.inkDarkLight;
-const Color _kSuperAdminGold = AppColors.champagne;
-const Color _kSuperAdminGoldLight = AppColors.champagneLight;
-const Color _kSuperAdminAccent = AppColors.sageGreen;
+import '../../core/services/api_client.dart';
+import 'sa_theme.dart';
 
 class SuperAdminDashboardPage extends StatefulWidget {
   const SuperAdminDashboardPage({super.key});
@@ -44,995 +17,885 @@ class SuperAdminDashboardPage extends StatefulWidget {
 }
 
 class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
+  static const _periods = [
+    ('7j', '7 jours', 7, 1),
+    ('30j', '30 jours', 30, 1),
+    ('90j', '90 jours', 90, 3),
+    ('1a', '12 mois', 365, 12),
+  ];
+
+  String _period = '30j';
+  bool _loading = true;
+  String? _error;
   Map<String, dynamic>? _stats;
-  List<Map<String, dynamic>> _recentActivity = [];
   Map<String, dynamic>? _alerts;
+  List<Map<String, dynamic>> _activity = [];
   List<Map<String, dynamic>> _topPharmacies = [];
   List<Map<String, dynamic>> _subscriptionTrend = [];
   List<Map<String, dynamic>> _revenueTrend = [];
   List<Map<String, dynamic>> _recentPayments = [];
-  bool _loading = true;
-  String? _error;
-  String _selectedPeriod = '30j';
 
   @override
   void initState() {
     super.initState();
-    _loadAll();
+    _load();
   }
 
-  Future<void> _loadAll() async {
-    setState(() => _loading = true);
+  ({String id, String label, int days, int months}) get _periodSpec {
+    final p =
+        _periods.firstWhere((p) => p.$1 == _period, orElse: () => _periods[1]);
+    return (id: p.$1, label: p.$2, days: p.$3, months: p.$4);
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final months = _periodSpec.months;
     try {
       final results = await Future.wait([
         ApiClient.instance.get('/superadmin/dashboard-stats'),
         ApiClient.instance
-            .get('/superadmin/dashboard-activity', query: {'limit': 10}),
-        ApiClient.instance.get('/superadmin/dashboard-alerts'),
-        ApiClient.instance.get('/superadmin/dashboard-subscription-trend',
-            query: {'months': 6}),
+            .get('/superadmin/dashboard-alerts'),
         ApiClient.instance
-            .get('/superadmin/dashboard-revenue-trend', query: {'months': 6}),
+            .get('/superadmin/dashboard-activity', query: {'limit': 30}),
+        ApiClient.instance.get('/superadmin/dashboard-subscription-trend',
+            query: {'months': months}),
+        ApiClient.instance.get('/superadmin/dashboard-revenue-trend',
+            query: {'months': months}),
         ApiClient.instance
             .get('/superadmin/dashboard-top-pharmacies', query: {'limit': 8}),
         ApiClient.instance
-            .get('/superadmin/dashboard-recent-payments', query: {'limit': 10}),
+            .get('/superadmin/dashboard-recent-payments', query: {'limit': 20}),
       ]);
       if (!mounted) return;
-      // NOTE (P0-2, 07/11) : les routes superadmin/dashboard-* renvoient un
-      // objet enveloppé ({trend: [...]}, {top_pharmacies: [...]}, …) alors
-      // que le frontend attendait une liste directe. Appeler .map() sur un
-      // Map lançait « NoSuchMethodError … Arguments: ['activeUsers', 5] »
-      // (Map.map passe (clé, valeur) à la closure). On normalise ici.
+
+      final statsRes = results[0];
+      if (!statsRes.success) {
+        setState(() {
+          _loading = false;
+          _error = statsRes.error?.readableMessage ?? 'Erreur de chargement';
+        });
+        return;
+      }
       setState(() {
-        _stats = (results[0].success ? results[0].data : null)
-            as Map<String, dynamic>?;
-        _recentActivity = _extractList(results[1], 'recentSales',
-            transform: (e) => {
-                  ...e,
-                  'type': e['type'] ?? 'sale',
-                  'subject': e['subject'] ?? 'Vente #${e['id']}',
-                });
-        _alerts = (results[2].success ? results[2].data : null)
-            as Map<String, dynamic>?;
-        _subscriptionTrend = _extractList(results[3], 'trend',
-            transform: (e) => {
-                  'month': e['month'],
-                  'count': e['count'] ?? e['new_subscriptions'] ?? 0,
-                });
+        _stats = _asMap(statsRes.data);
+        _alerts = _asMap(results[1].data);
+        _activity = _extractList(results[2], 'recentSales');
+        _subscriptionTrend = _extractList(results[3], 'trend');
         _revenueTrend = _extractList(results[4], 'trend');
-        _topPharmacies = _extractList(results[5], 'top_pharmacies',
-            transform: (e) => {
-                  ...e,
-                  'name': e['name'] ?? e['pharmacy_name'],
-                  'city': e['city'] ?? '',
-                  'license_type': e['license_type'] ?? '',
-                });
-        _recentPayments = _extractList(results[6], 'recent_payments',
-            transform: (e) => {
-                  ...e,
-                  'type': e['type'] ?? 'sale',
-                  'total': e['total'] ?? e['amount'] ?? 0,
-                  'pharmacy_name': e['pharmacy_name'] ?? e['pharmacy_id'] ?? '',
-                });
+        _topPharmacies = _extractList(results[5], 'top_pharmacies');
+        _recentPayments = _extractList(results[6], 'recent_payments');
         _loading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = e.toString();
         _loading = false;
+        _error = e.toString();
       });
     }
   }
 
-  /// Extrait la liste attendue d'une réponse API : accepte une liste directe
-  /// ou un objet enveloppé dont un champ [key] contient la liste.
-  List<Map<String, dynamic>> _extractList(
-    ApiResult<dynamic> r,
-    String key, {
-    Map<String, dynamic> Function(Map<String, dynamic>)? transform,
-  }) {
-    if (!r.success) return <Map<String, dynamic>>[];
+  void _selectPeriod(String p) {
+    if (_period == p) return;
+    setState(() => _period = p);
+    _load();
+  }
+
+  Map<String, dynamic>? _asMap(dynamic d) =>
+      d is Map ? Map<String, dynamic>.from(d) : null;
+
+  List<Map<String, dynamic>> _extractList(ApiResult<dynamic> r, String key) {
+    if (!r.success) return [];
     dynamic d = r.data;
-    if (d is! List && d is Map && d[key] is List) d = d[key];
-    if (d is! List) return <Map<String, dynamic>>[];
+    if (d is Map && d[key] is List) d = d[key];
+    if (d is! List) return [];
     return d
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
-        .map((e) => transform != null ? transform(e) : e)
         .toList();
   }
 
+  bool _inPeriod(dynamic date, int days) {
+    final dt = DateTime.tryParse('$date');
+    if (dt == null) return false;
+    return dt.isAfter(DateTime.now().toUtc().subtract(Duration(days: days)));
+  }
+
   @override
   Widget build(BuildContext context) {
-    final locale = context.watch<AuthStore>().locale;
-    // Thème ADAPTATIF : marbre (thème principal) / graphite brossé (sombre),
-    // même traitement que le dashboard pharmacie.
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        backgroundColor: isDark
-            ? _kSuperAdminDark.withValues(alpha: 0.95)
-            : AppColors.silver.withValues(alpha: 0.95),
-        elevation: 0,
-        leading: const ShellBackButton(),
-        title: Text('PHARMA+ Super Admin',
-            style: TextStyle(
-                color: isDark ? Colors.white : AppColors.inkDark,
-                fontWeight: FontWeight.w800,
-                fontSize: 18)),
-        actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _loadAll),
-          IconButton(
-              icon: const Icon(Icons.logout),
-              onPressed: () => context.read<AuthStore>().signOut()),
-        ],
-      ),
-      body: MarbleBackground(
-        dark: isDark,
-        child: _loading
-            ? const Center(
-                child: CircularProgressIndicator(color: _kSuperAdminGold))
-            : _error != null
-                ? Center(
-                    child: Text(_error!,
-                        style: TextStyle(color: _txtSoft(context))))
-                : RefreshIndicator(
-                    color: _kSuperAdminGold,
-                    onRefresh: _loadAll,
-                    child: SingleChildScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(),
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _buildHeader(locale),
-                          const SizedBox(height: 24),
-                          _buildKPIRow(locale),
-                          const SizedBox(height: 24),
-                          _buildChartsRow(locale),
-                          const SizedBox(height: 24),
-                          _buildSectionHeader(
-                              'Pharmacies les plus actives', locale),
-                          const SizedBox(height: 12),
-                          _buildTopPharmaciesTable(locale),
-                          const SizedBox(height: 24),
-                          _buildSectionHeader('Alertes importantes', locale),
-                          const SizedBox(height: 12),
-                          _buildAlertsCard(locale),
-                          const SizedBox(height: 24),
-                          _buildSectionHeader('Activité récente', locale),
-                          const SizedBox(height: 12),
-                          _buildRecentActivityList(locale),
-                          const SizedBox(height: 24),
-                          _buildSectionHeader('Paiements récents', locale),
-                          const SizedBox(height: 12),
-                          _buildRecentPaymentsTable(locale),
-                        ],
-                      ),
+    if (_loading) return const SaLoading(label: 'Chargement du tableau de bord…');
+    if (_error != null) return SaErrorView(message: _error!, onRetry: _load);
+
+    final p = _stats?['pharmacies'] as Map? ?? const {};
+    final alerts = _alerts ?? const {};
+    final period = _periodSpec;
+    final activity = _activity
+        .where((a) => _inPeriod(a['created_at'], period.days))
+        .toList();
+    final payments = _recentPayments
+        .where((a) => _inPeriod(a['created_at'], period.days))
+        .toList();
+
+    return RefreshIndicator(
+      color: SaColors.emerald,
+      backgroundColor: SaColors.surface,
+      onRefresh: _load,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final pad = w < 600 ? 12.0 : 20.0;
+          final kpiCols = w >= 1280
+              ? 5
+              : w >= 980
+                  ? 4
+                  : w >= 620
+                      ? 3
+                      : 2;
+          return SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.all(pad),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _header(context, period, w),
+                const SizedBox(height: 18),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: 10,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: kpiCols,
+                    mainAxisExtent: 112,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                  ),
+                  itemBuilder: (context, i) => _kpis(context, i, p, alerts),
+                ),
+                const SizedBox(height: 22),
+                if (w >= 900)
+                  SizedBox(
+                    height: 244,
+                    child: Row(
+                      children: [
+                        Expanded(child: _chartCard(
+                          title: 'Nouvelles licences',
+                          subtitle: '${period.label} · mois par mois',
+                          child: _MonthlyBars(
+                            data: _subscriptionTrend,
+                            valueKey: 'new_subscriptions',
+                            color: SaColors.emerald,
+                            emptyLabel: 'Aucune licence sur la période',
+                          ),
+                        )),
+                        const SizedBox(width: 14),
+                        Expanded(child: _chartCard(
+                          title: 'Évolution du chiffre d’affaires',
+                          subtitle: '${period.label} · ventes clôturées',
+                          child: _MonthlyBars(
+                            data: _revenueTrend,
+                            valueKey: 'revenue',
+                            color: SaColors.gold,
+                            money: true,
+                            emptyLabel: 'Aucune vente sur la période',
+                          ),
+                        )),
+                      ],
+                    ),
+                  )
+                else ...[
+                  _chartCard(
+                    title: 'Nouvelles licences',
+                    subtitle: '${period.label} · mois par mois',
+                    height: 230,
+                    child: _MonthlyBars(
+                      data: _subscriptionTrend,
+                      valueKey: 'new_subscriptions',
+                      color: SaColors.emerald,
+                      emptyLabel: 'Aucune licence sur la période',
                     ),
                   ),
-      ),
-    );
-  }
-
-  // Helpers écritures adaptatives (blanc sur graphite / encre sur marbre)
-  // définis au niveau fichier pour être partagés par toutes les classes.
-
-  Widget _periodChip(String p) {
-    final selected = _selectedPeriod == p;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: ChoiceChip(
-        label: Text(p,
-            style: TextStyle(
-                color: selected ? Colors.black : _txtSoft(context),
-                fontWeight: FontWeight.w600,
-                fontSize: 11)),
-        selected: selected,
-        onSelected: (_) => setState(() => _selectedPeriod = p),
-        selectedColor: _kSuperAdminGold,
-        backgroundColor: Theme.of(context).brightness == Brightness.dark
-            ? Colors.white.withValues(alpha: 0.1)
-            : Colors.black.withValues(alpha: 0.05),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      ),
-    );
-  }
-
-  Widget _buildHeader(String locale) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text('Tableau de bord Super Admin',
-            style: TextStyle(
-                color: _txt(context),
-                fontSize: 22,
-                fontWeight: FontWeight.w900)),
-        Row(
-          children:
-              ['7j', '30j', '90j', '1a'].map((p) => _periodChip(p)).toList(),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildChartsRow(String locale) {
-    return Row(
-      children: [
-        Expanded(
-          child: _buildSubscriptionChart(locale),
-        ),
-        const SizedBox(width: 24),
-        Expanded(
-          child: _buildRevenueChart(locale),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildKPIRow(String locale) {
-    final ph = (_stats?['pharmacies'] as Map? ?? {});
-    final actLic = _stats?['activeLicenses'] as int? ?? 0;
-    final usr = _stats?['users'] as int? ?? 0;
-    final sal = _stats?['sales'] as int? ?? 0;
-    final rev = _stats?['revenue'] as num? ?? 0;
-    // Revenu sur 30 jours si le backend l'expose, sinon repli total.
-    final rev30d = (_stats?['revenue30d'] as num?) ?? rev;
-
-    final kpis = [
-      _KPIData(
-          key: 'pharmacies_total',
-          label: S.t('totalPharmacies', locale),
-          value: '${ph['total'] ?? 0}',
-          icon: Icons.local_pharmacy,
-          color: Colors.white,
-          image: 'assets/images/kpi_bg_1.webp'),
-      _KPIData(
-          key: 'pharmacies_active',
-          label: S.t('pharmacyActive', locale),
-          value: '${ph['active'] ?? 0}',
-          icon: Icons.check_circle,
-          color: _kSuperAdminAccent,
-          image: 'assets/images/kpi_bg_2.webp'),
-      _KPIData(
-          key: 'pharmacies_suspended',
-          label: S.t('suspended', locale),
-          value: '${ph['suspended'] ?? 0}',
-          icon: Icons.block,
-          color: Colors.orange,
-          image: 'assets/images/kpi_bg_3.webp'),
-      _KPIData(
-          key: 'licenses_active',
-          label: S.t('active', locale),
-          value: '$actLic',
-          icon: Icons.verified,
-          color: Colors.green,
-          image: 'assets/images/kpi_bg_4.webp'),
-      _KPIData(
-          key: 'licenses_expiring',
-          label: 'Expirant 30j',
-          value: '${ph['trial'] ?? 0}',
-          icon: Icons.schedule,
-          color: Colors.orange,
-          image: 'assets/images/kpi_bg_5.webp'),
-      _KPIData(
-          key: 'users_total',
-          label: S.t('totalUsers', locale),
-          value: '$usr',
-          icon: Icons.people,
-          color: Colors.white,
-          image: 'assets/images/kpi_bg_6.webp'),
-      _KPIData(
-          key: 'sales_total',
-          label: S.t('totalSales', locale),
-          value: '$sal',
-          icon: Icons.shopping_cart,
-          color: Colors.white,
-          image: 'assets/images/kpi_bg_7.webp'),
-      _KPIData(
-          key: 'revenue_total',
-          label: S.t('totalRevenue', locale),
-          value: '${_formatMoney(rev)} MAD',
-          icon: Icons.attach_money,
-          color: _kSuperAdminGold,
-          image: 'assets/images/kpi_bg_8.webp'),
-      _KPIData(
-          key: 'revenue_30d',
-          label: 'Revenu 30j',
-          value: '${_formatMoney(rev30d)} MAD',
-          icon: Icons.trending_up,
-          color: Colors.green,
-          image: 'assets/images/kpi_bg_8.webp'),
-    ];
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final cols = constraints.maxWidth > 1200
-            ? 4
-            : (constraints.maxWidth > 768 ? 3 : 2);
-        // NOTE (P0-2 UI fin, 07/11) : childAspectRatio 1.55 donnait une
-        // hauteur insuffisante (label 11px + icône 32px + valeur 26px +
-        // paddings > hauteur) → cartes coupées en bas. mainAxisExtent fixe
-        // une hauteur réelle par carte, adaptée au nombre de colonnes.
-        final double cardHeight = cols == 2 ? 150 : (cols == 3 ? 140 : 132);
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: cols,
-            mainAxisExtent: cardHeight,
-            crossAxisSpacing: 14,
-            mainAxisSpacing: 14,
-          ),
-          itemCount: kpis.length,
-          itemBuilder: (_, i) => _KPICard(kpi: kpis[i]),
-        );
-      },
-    );
-  }
-
-  String _formatMoney(dynamic v) {
-    if (v == null) return '0';
-    final n = (v is num) ? v.toDouble() : double.tryParse(v.toString()) ?? 0;
-    return n.toStringAsFixed(0).replaceAllMapped(
-        RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]} ');
-  }
-
-  Widget _KPICard({required _KPIData kpi}) {
-    final bool dark = Theme.of(context).brightness == Brightness.dark;
-    // Illustration selon le thème : graphite (sombre) / marbre (clair).
-    final String img =
-        dark ? kpi.image : kpi.image.replaceFirst('kpi_bg_', 'kpi_bg_light_');
-    return GlassCard(
-      radius: BorderRadius.circular(14),
-      // Le contenu gère son propre padding (Stack plein → illustration de fond).
-      padding: EdgeInsets.zero,
-      gradient: LinearGradient(
-        colors: dark
-            ? [_kSuperAdminDark, _kSuperAdminSurface.withValues(alpha: 0.8)]
-            : [const Color(0xFFF5F6F7), AppColors.silverLight],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (dark)
-              // Sombre (validé) : illustration plein cadre, socle 3D calé
-              // en bas (cover).
-              Positioned.fill(
-                child: Image.asset(
-                  img,
-                  fit: BoxFit.cover,
-                  alignment: const Alignment(0, 0.92),
-                  filterQuality: FilterQuality.low,
-                ),
-              )
-            else
-              // Clair : illustrations détourées de la maquette (fond
-              // transparent), posées entières en bas à droite, sans zoom.
-              Align(
-                alignment: Alignment.bottomRight,
-                child: FractionallySizedBox(
-                  widthFactor: 0.62,
-                  heightFactor: 1.0,
-                  child: Image.asset(
-                    img,
-                    fit: BoxFit.contain,
-                    alignment: Alignment.bottomRight,
-                    filterQuality: FilterQuality.medium,
+                  const SizedBox(height: 14),
+                  _chartCard(
+                    title: 'Évolution du chiffre d’affaires',
+                    subtitle: '${period.label} · ventes clôturées',
+                    height: 230,
+                    child: _MonthlyBars(
+                      data: _revenueTrend,
+                      valueKey: 'revenue',
+                      color: SaColors.gold,
+                      money: true,
+                      emptyLabel: 'Aucune vente sur la période',
+                    ),
                   ),
-                ),
-              ),
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Flexible(
-                          child: Text(kpi.label,
-                              style: TextStyle(
-                                  color: _txt(context),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis)),
-                      Container(
-                          width: 32,
-                          height: 32,
-                          decoration: BoxDecoration(
-                              color: kpi.color.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(8)),
-                          child: Icon(kpi.icon,
-                              color: dark
-                                  ? kpi.color
-                                  : (kpi.color == Colors.white
-                                      ? AppColors.inkDark
-                                      : kpi.color),
-                              size: 18)),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(kpi.value,
-                      style: TextStyle(
-                          color: _txt(context),
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.5)),
                 ],
+                const SizedBox(height: 22),
+                LayoutBuilder(builder: (context, c) {
+                  final top = _topPharmaciesSection(context);
+                  final alertsCard = _alertsSection(context, alerts);
+                  if (c.maxWidth >= 900) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(flex: 3, child: top),
+                        const SizedBox(width: 14),
+                        Expanded(flex: 2, child: alertsCard),
+                      ],
+                    );
+                  }
+                  return Column(children: [
+                    top,
+                    const SizedBox(height: 14),
+                    alertsCard,
+                  ]);
+                }),
+                const SizedBox(height: 22),
+                LayoutBuilder(builder: (context, c) {
+                  final act = _activitySection(context, activity);
+                  final pay = _paymentsSection(context, payments);
+                  if (c.maxWidth >= 900) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: act),
+                        const SizedBox(width: 14),
+                        Expanded(child: pay),
+                      ],
+                    );
+                  }
+                  return Column(children: [
+                    act,
+                    const SizedBox(height: 14),
+                    pay,
+                  ]);
+                }),
+                const SizedBox(height: 24),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _header(BuildContext context, dynamic period, double width) {
+    return Wrap(
+      spacing: 12,
+      runSpacing: 12,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Vue d’ensemble de la plateforme',
+              style: TextStyle(
+                color: SaColors.text,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
               ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              'Indicateurs consolidés depuis la base · période : ${period.label}',
+              style: const TextStyle(color: SaColors.textMuted, fontSize: 12),
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildSectionHeader(String title, String locale) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(title,
-            style: TextStyle(
-                color: _txt(context),
-                fontSize: 18,
-                fontWeight: FontWeight.w800)),
         Container(
-            width: 4,
-            height: 20,
-            decoration: BoxDecoration(
-                gradient: AppColors.goldGradient,
-                borderRadius: BorderRadius.circular(2))),
-      ],
-    );
-  }
-
-  Widget _buildSubscriptionChart(String locale) {
-    return GlassCard(
-      radius: BorderRadius.circular(20),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(S.t('subscriptionTrendTitle', locale),
-              style: TextStyle(
-                  color: _txt(context),
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800)),
-          const SizedBox(height: 16),
-          Expanded(
-            child: _subscriptionTrend.isEmpty
-                ? Center(
-                    child: Text('Aucune donnée',
-                        style: TextStyle(color: _txtSoft(context))))
-                : _SubscriptionChart(data: _subscriptionTrend),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: SaColors.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: SaColors.border),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRevenueChart(String locale) {
-    return GlassCard(
-      radius: BorderRadius.circular(20),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Évolution des revenus',
-              style: TextStyle(
-                  color: _txt(context),
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800)),
-          const SizedBox(height: 16),
-          Expanded(
-            child: _revenueTrend.isEmpty
-                ? Center(
-                    child: Text('Aucune donnée',
-                        style: TextStyle(color: _txtSoft(context))))
-                : _RevenueChart(data: _revenueTrend),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTopPharmaciesTable(String locale) {
-    return GlassCard(
-      radius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text('Top 8',
-                  style: TextStyle(color: _txtSoft(context), fontSize: 12)),
-              TextButton(
-                  onPressed: () {},
-                  child: Text('Voir tout',
-                      style: TextStyle(color: _kSuperAdminGold, fontSize: 12))),
-            ],
-          ),
-          const SizedBox(height: 12),
-          ..._topPharmacies.asMap().entries.map((entry) {
-            final p = entry.value;
-            final rank = entry.key + 1;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Row(
-                children: [
-                  Container(
-                    width: 28,
-                    height: 28,
-                    decoration: BoxDecoration(
-                      gradient: rank == 1 ? AppColors.goldGradient : null,
-                      color: rank > 1
-                          ? (Theme.of(context).brightness == Brightness.dark
-                              ? Colors.white.withValues(alpha: 0.1)
-                              : Colors.black.withValues(alpha: 0.06))
-                          : null,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Center(
-                        child: Text('$rank',
-                            style: TextStyle(
-                                color: rank == 1
-                                    ? AppColors.graphite
-                                    : _txtSoft(context),
-                                fontWeight: FontWeight.w900,
-                                fontSize: 12))),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('${p['name'] ?? '—'}',
-                            style: TextStyle(
-                                color: _txt(context),
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13)),
-                        Text('${p['city'] ?? ''} · ${p['license_type'] ?? '—'}',
-                            style: TextStyle(
-                                color: _txtMuted(context), fontSize: 11)),
-                      ],
-                    ),
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(_formatMoney(p['total_revenue'] ?? 0),
-                          style: TextStyle(
-                              color: _txt(context),
-                              fontWeight: FontWeight.w800,
-                              fontSize: 13)),
-                      Text('${p['nb_sales'] ?? 0} ventes',
-                          style: TextStyle(
-                              color: _txtMuted(context), fontSize: 11)),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          }).toList(),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAlertsCard(String locale) {
-    final expiredVal = _alerts?['expired_licenses'];
-    final expired = (expiredVal is List ? expiredVal as List : []);
-    final suspendedVal = _alerts?['suspended_pharmacies'] ?? [];
-    final suspended = (suspendedVal is List ? suspendedVal as List : []);
-
-    return GlassCard(
-      radius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Container(
-                      width: 10,
-                      height: 10,
+              for (final p in _periods)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: () => _selectPeriod(p.$1),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 7),
                       decoration: BoxDecoration(
-                          color: Colors.orange,
-                          borderRadius: BorderRadius.circular(5))),
-                  const SizedBox(width: 8),
-                  Text('Alertes actives',
-                      style: TextStyle(
-                          color: _txt(context), fontWeight: FontWeight.w800)),
-                ],
-              ),
-              Text('${expired.length + suspended.length}',
-                  style: const TextStyle(
-                      color: _kSuperAdminGold,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w900)),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (expired.isNotEmpty) ...[
-            _AlertItem(
-                icon: Icons.warning,
-                color: Colors.orange,
-                title: 'Licence expirée',
-                subtitle:
-                    '${expired[0]['pharmacy_name'] ?? ''} — ${expired[0]['type']}'),
-            const SizedBox(height: 8),
-          ],
-          if (suspended.isNotEmpty) ...[
-            _AlertItem(
-                icon: Icons.block,
-                color: Colors.red,
-                title: 'Pharmacie suspendue',
-                subtitle: '${suspended[0]['name'] ?? ''}'),
-            const SizedBox(height: 8),
-          ],
-          if (expired.isEmpty && suspended.isEmpty)
-            Center(
-                child: Text('Aucune alerte',
-                    style: TextStyle(color: _txtSoft(context)))),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRecentActivityList(String locale) {
-    return GlassCard(
-      radius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ..._recentActivity
-              .take(8)
-              .map((a) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      children: [
-                        Container(
-                            width: 32,
-                            height: 32,
-                            decoration: BoxDecoration(
-                                color:
-                                    _kSuperAdminAccent.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(8)),
-                            child: Icon(_activityIcon(a['type'] as String?),
-                                color: _kSuperAdminAccent, size: 16)),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${a['name'] ?? a['subject'] ?? a['id']}',
-                                  style: TextStyle(
-                                      color: _txt(context),
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13)),
-                              Text(
-                                  '${a['pharmacy_name'] ?? ''} · ${_formatDate(a['created_at'])}',
-                                  style: TextStyle(
-                                      color: _txtMuted(context), fontSize: 11)),
-                            ],
-                          ),
+                        color: _period == p.$1
+                            ? SaColors.gold.withValues(alpha: 0.2)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: _period == p.$1
+                              ? SaColors.gold.withValues(alpha: 0.5)
+                              : Colors.transparent,
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                              color: _kSuperAdminGold.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(12)),
-                          child: Text(_typeLabel(a['type'] as String?, locale),
-                              style: TextStyle(
-                                  color: _kSuperAdminGold,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w800)),
+                      ),
+                      child: Text(
+                        p.$1,
+                        style: TextStyle(
+                          color: _period == p.$1
+                              ? SaColors.goldSoft
+                              : SaColors.textMuted,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
                         ),
-                      ],
+                      ),
                     ),
-                  ))
-              .toList(),
-          if (_recentActivity.isEmpty)
-            Center(
-                child: Text('Aucune activité',
-                    style: TextStyle(color: _txtSoft(context)))),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRecentPaymentsTable(String locale) {
-    return GlassCard(
-      radius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ..._recentPayments
-              .take(8)
-              .map((p) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                  '${p['type'] == 'sale' ? 'Vente #' : 'Achats #'}${p['id']?.toString().substring(0, 8) ?? ''}',
-                                  style: TextStyle(
-                                      color: _txt(context),
-                                      fontWeight: FontWeight.w600,
-                                      fontSize: 13)),
-                              Text(
-                                  '${p['pharmacy_name'] ?? ''} · ${_formatDate(p['created_at'])}',
-                                  style: TextStyle(
-                                      color: _txtMuted(context), fontSize: 11)),
-                            ],
-                          ),
-                        ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(_formatMoney(p['total'] ?? 0),
-                                style: TextStyle(
-                                    color: _txt(context),
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 13)),
-                            Text(p['type'] == 'sale' ? 'Vente' : 'Achat',
-                                style: TextStyle(
-                                    color: p['type'] == 'sale'
-                                        ? _kSuperAdminAccent
-                                        : Colors.orange,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600)),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ))
-              .toList(),
-          if (_recentPayments.isEmpty)
-            Center(
-                child: Text('Aucun paiement récent',
-                    style: TextStyle(color: _txtSoft(context)))),
-        ],
-      ),
-    );
-  }
-
-  IconData _activityIcon(String? type) {
-    switch (type) {
-      case 'pharmacy':
-        return Icons.local_pharmacy;
-      case 'user':
-        return Icons.person_add;
-      case 'sale':
-        return Icons.attach_money;
-      case 'ticket':
-        return Icons.support_agent;
-      default:
-        return Icons.info;
-    }
-  }
-
-  String _typeLabel(String? type, String locale) {
-    switch (type) {
-      case 'pharmacy':
-        return 'Nouvelle';
-      case 'sale':
-        return 'Vente';
-      case 'user':
-        return 'Utilisateur';
-      case 'ticket':
-        return 'Ticket';
-      default:
-        return type ?? '';
-    }
-  }
-
-  String _formatDate(dynamic d) {
-    if (d == null) return '';
-    try {
-      return DateFormat('dd/MM/yyyy HH:mm', 'fr')
-          .format(DateTime.parse(d.toString()));
-    } catch (_) {
-      return d.toString();
-    }
-  }
-}
-
-class _KPIData {
-  final String key;
-  final String label;
-  final String value;
-  final IconData icon;
-  final Color color;
-
-  /// Illustration 3D d'arrière-plan (mêmes assets que le dashboard pharmacie).
-  final String image;
-  const _KPIData(
-      {required this.key,
-      required this.label,
-      required this.value,
-      required this.icon,
-      required this.color,
-      required this.image});
-}
-
-class _SubscriptionChart extends StatelessWidget {
-  final List<Map<String, dynamic>> data;
-  const _SubscriptionChart({required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final max = data.isNotEmpty
-        ? data
-            .map((e) => (e['count'] as num? ?? 0).toInt())
-            .reduce((a, b) => a > b ? a : b)
-        : 1;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final barWidth = constraints.maxWidth / (data.length * 2);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ...data.asMap().entries.map((entry) {
-              final d = entry.value;
-              final count = (d['count'] as num? ?? 0).toInt();
-              final h = (count / max) * (constraints.maxHeight - 40);
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                      child: Container(
-                    width: barWidth * 0.6,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                          colors: [_kSuperAdminAccent, _kSuperAdminGold]),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: count > 0 ? const Center() : null,
-                  )),
-                  const SizedBox(height: 6),
-                  Text(count.toString(),
-                      style: TextStyle(color: _txtSoft(context), fontSize: 10)),
-                  const SizedBox(height: 4),
-                  Text(d['month']?.toString().substring(5, 7) ?? '',
-                      style: TextStyle(color: _txtMuted(context), fontSize: 9)),
-                ],
-              );
-            }).toList(),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _RevenueChart extends StatelessWidget {
-  final List<Map<String, dynamic>> data;
-  const _RevenueChart({required this.data});
-
-  @override
-  Widget build(BuildContext context) {
-    final values =
-        data.map((e) => (e['revenue'] as num? ?? 0).toDouble()).toList();
-    final max =
-        values.isNotEmpty ? values.reduce((a, b) => a > b ? a : b) : 1.0;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return CustomPaint(
-          size: Size(constraints.maxWidth, constraints.maxHeight),
-          painter: _RevenueCurvePainter(
-              values: values,
-              max: max,
-              width: constraints.maxWidth.toDouble(),
-              height: constraints.maxHeight.toDouble()),
-        );
-      },
-    );
-  }
-}
-
-class _AlertItem extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final String title;
-  final String subtitle;
-  const _AlertItem(
-      {required this.icon,
-      required this.color,
-      required this.title,
-      required this.subtitle});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(8)),
-            child: Icon(icon, color: color, size: 14)),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title,
-                  style: TextStyle(
-                      color: _txt(context),
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13)),
-              Text(subtitle,
-                  style: TextStyle(color: _txtMuted(context), fontSize: 11)),
+                  ),
+                ),
             ],
           ),
         ),
       ],
     );
   }
-}
 
-class _RevenueCurvePainter extends CustomPainter {
-  final List<double> values;
-  final double max;
-  final double width;
-  final double height;
-  _RevenueCurvePainter(
-      {required this.values,
-      required this.max,
-      required this.width,
-      required this.height});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (values.isEmpty) return;
-    final paint = Paint()
-      ..color = _kSuperAdminGold
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3
-      ..strokeCap = StrokeCap.round;
-
-    final path = Path();
-    final stepX = width / (values.length - 1 > 0 ? values.length - 1 : 1);
-    for (int i = 0; i < values.length; i++) {
-      final x = i * stepX;
-      final y = height - (values[i] / max) * (height - 20) - 10;
-      if (i == 0)
-        path.moveTo(x, y);
-      else
-        path.lineTo(x, y);
-    }
-    canvas.drawPath(path, paint);
-
-    for (int i = 0; i < values.length; i++) {
-      final x = i * stepX;
-      final y = height - (values[i] / max) * (height - 20) - 10;
-      canvas.drawCircle(Offset(x, y), 4, Paint()..color = _kSuperAdminGold);
-    }
+  Widget _kpis(BuildContext context, int i, Map p, Map alerts) {
+    final total = p['total'] ?? 0;
+    final active = p['active'] ?? 0;
+    final trial = p['trial'] ?? 0;
+    final suspended = p['suspended'] ?? alerts['suspendedPharmacies'] ?? 0;
+    final archived = p['archived'] ?? 0;
+    final items = [
+      (
+        'Pharmacies',
+        saNumber(total),
+        Icons.local_pharmacy_outlined,
+        SaColors.gold,
+        'Toutes pharmacie confondues'
+      ),
+      (
+        'Actives',
+        saNumber(active),
+        Icons.verified_outlined,
+        SaColors.emerald,
+        '${trial is num ? saNumber(trial) : trial} en essai'
+      ),
+      (
+        'Suspendues',
+        saNumber(suspended),
+        Icons.block_outlined,
+        SaColors.warning,
+        '${archived is num ? saNumber(archived) : archived} archivées'
+      ),
+      (
+        'Licences actives',
+        saNumber(_stats?['activeLicenses'] ?? 0),
+        Icons.workspace_premium_outlined,
+        SaColors.emeraldSoft,
+        '${alerts['expiredLicenses'] ?? 0} expirées · ${alerts['expiringSoon'] ?? 0} < 30j'
+      ),
+      (
+        'Utilisateurs actifs',
+        saNumber(_stats?['users'] ?? 0),
+        Icons.people_outline,
+        SaColors.info,
+        'Comptes statut actif'
+      ),
+      (
+        'Prospects',
+        saNumber(_stats?['prospects'] ?? 0),
+        Icons.person_search_outlined,
+        SaColors.warning,
+        'Pipeline commercial'
+      ),
+      (
+        'Tickets support',
+        saNumber(_stats?['tickets'] ?? 0),
+        Icons.support_agent_outlined,
+        SaColors.danger,
+        'Tous statuts'
+      ),
+      (
+        'Ventes clôturées',
+        saNumber(_stats?['sales'] ?? 0),
+        Icons.receipt_long_outlined,
+        SaColors.textSoft,
+        'Total historique'
+      ),
+      (
+        'Chiffre d’affaires',
+        saMoney(_stats?['revenue'] ?? 0),
+        Icons.trending_up_outlined,
+        SaColors.emerald,
+        'Total historique'
+      ),
+      (
+        'Stock en alerte',
+        saNumber(alerts['lowStockItems'] ?? 0),
+        Icons.inventory_2_outlined,
+        SaColors.warning,
+        'Lignes à quantité ≤ 0'
+      ),
+    ];
+    final it = items[i];
+    return SaKpiCard(
+      label: it.$1,
+      value: it.$2,
+      icon: it.$3,
+      accent: it.$4,
+      caption: it.$5,
+      onTap: i == 0 || i == 1 || i == 2 || i == 3
+          ? () => SuperAdminNavScope.navigate(context, 'pharmacies')
+          : null,
+    );
   }
 
+  Widget _chartCard({
+    required String title,
+    required String subtitle,
+    required Widget child,
+    double? height,
+  }) {
+    final card = SaCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SaSectionHeader(title: title, subtitle: subtitle),
+          const SizedBox(height: 12),
+          Expanded(child: child),
+        ],
+      ),
+    );
+    if (height != null) return SizedBox(height: height, child: card);
+    return card;
+  }
+
+  Widget _topPharmaciesSection(BuildContext context) {
+    return SaCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SaSectionHeader(
+            title: 'Pharmacies les plus actives',
+            subtitle: 'Classement par chiffre d’affaires (ventes clôturées)',
+            trailing: TextButton(
+              onPressed: () => SuperAdminNavScope.navigate(context, 'pharmacies'),
+              child: const Text(
+                'Voir toutes',
+                style: TextStyle(color: SaColors.gold, fontSize: 12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (_topPharmacies.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 18),
+              child: SaEmptyState(
+                icon: Icons.local_pharmacy_outlined,
+                title: 'Aucune vente enregistrée',
+                message: 'Le classement apparaîtra dès la première vente clôturée.',
+              ),
+            )
+          else
+            ..._topPharmacies.asMap().entries.map((entry) {
+              final idx = entry.key + 1;
+              final p = entry.value;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: idx == 1
+                            ? SaColors.gold.withValues(alpha: 0.2)
+                            : SaColors.surfaceHi,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '$idx',
+                        style: TextStyle(
+                          color: idx == 1 ? SaColors.goldSoft : SaColors.textSoft,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${p['pharmacy_name'] ?? p['name'] ?? 'Pharmacie'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: SaColors.text,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            p['city'] != null && '${p['city']}'.isNotEmpty
+                                ? '${p['city']}'
+                                : 'Ventes consolidées',
+                            style: const TextStyle(
+                              color: SaColors.textMuted,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      saMoney(p['revenue'] ?? p['total_revenue'] ?? 0),
+                      style: const TextStyle(
+                        color: SaColors.text,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Widget _alertsSection(BuildContext context, Map alerts) {
+    final expired = (alerts['expiredLicenses'] as num?)?.toInt() ?? 0;
+    final expiring = (alerts['expiringSoon'] as num?)?.toInt() ?? 0;
+    final suspended = (alerts['suspendedPharmacies'] as num?)?.toInt() ?? 0;
+    final lowStock = (alerts['lowStockItems'] as num?)?.toInt() ?? 0;
+    final total = expired + expiring + suspended + lowStock;
+    return SaCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SaSectionHeader(
+            title: 'Alertes',
+            subtitle: '$total point${total > 1 ? 's' : ''} à traiter',
+          ),
+          const SizedBox(height: 12),
+          _alertRow(
+            Icons.event_busy_outlined,
+            SaColors.danger,
+            'Licences expirées',
+            '$expired',
+            expired > 0,
+          ),
+          _alertRow(
+            Icons.schedule_outlined,
+            SaColors.warning,
+            'Licences expirant sous 30 jours',
+            '$expiring',
+            expiring > 0,
+          ),
+          _alertRow(
+            Icons.block_outlined,
+            SaColors.warning,
+            'Pharmacies suspendues',
+            '$suspended',
+            suspended > 0,
+          ),
+          _alertRow(
+            Icons.inventory_2_outlined,
+            SaColors.info,
+            'Articles en rupture (≤ 0)',
+            '$lowStock',
+            lowStock > 0,
+          ),
+          if (total == 0)
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: Text(
+                'Aucune alerte active sur la plateforme.',
+                style: TextStyle(color: SaColors.textMuted, fontSize: 12),
+              ),
+            ),
+          const SizedBox(height: 10),
+          SaSecondaryButton(
+            label: 'Voir les pharmacies',
+            icon: Icons.arrow_forward,
+            dense: true,
+            onPressed: () => SuperAdminNavScope.navigate(context, 'pharmacies'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _alertRow(IconData icon, Color color, String label, String value,
+      bool active) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          SaIconBadge(icon: icon, color: active ? color : SaColors.textMuted, size: 30),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(color: SaColors.textSoft, fontSize: 12.5),
+            ),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              color: active ? color : SaColors.textMuted,
+              fontSize: 14,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _activitySection(BuildContext context, List<Map<String, dynamic>> rows) {
+    return SaCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SaSectionHeader(
+            title: 'Activité récente',
+            subtitle: 'Ventes les plus récentes sur la période',
+          ),
+          const SizedBox(height: 10),
+          if (rows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Text(
+                'Aucune activité sur cette période.',
+                style: TextStyle(color: SaColors.textMuted, fontSize: 12),
+              ),
+            )
+          else
+            ...rows.take(8).map((a) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      const SaIconBadge(
+                        icon: Icons.receipt_long_outlined,
+                        color: SaColors.emerald,
+                        size: 32,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              a['subject']?.toString() ??
+                                  'Vente #${'${a['id'] ?? ''}'.padRight(8).substring(0, 8)}',
+                              style: const TextStyle(
+                                color: SaColors.text,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              '${a['pharmacy_name'] ?? 'Pharmacie'} · ${saDate(a['created_at'])}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: SaColors.textMuted,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Text(
+                        saMoney(a['total'] ?? 0),
+                        style: const TextStyle(
+                          color: SaColors.emeraldSoft,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                )),
+        ],
+      ),
+    );
+  }
+
+  Widget _paymentsSection(BuildContext context, List<Map<String, dynamic>> rows) {
+    return SaCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SaSectionHeader(
+            title: 'Paiements récents',
+            subtitle: 'Derniers encaissements remontés',
+          ),
+          const SizedBox(height: 10),
+          if (rows.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Text(
+                'Aucun paiement sur cette période.',
+                style: TextStyle(color: SaColors.textMuted, fontSize: 12),
+              ),
+            )
+          else
+            ...rows.take(8).map((p) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      const SaIconBadge(
+                        icon: Icons.payments_outlined,
+                        color: SaColors.gold,
+                        size: 32,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Vente #${'${p['id'] ?? ''}'.padRight(8).substring(0, 8)}',
+                              style: const TextStyle(
+                                color: SaColors.text,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              '${p['pharmacy_name'] ?? 'Pharmacie'} · ${saDate(p['created_at'])}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: SaColors.textMuted,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            saMoney(p['total'] ?? p['amount'] ?? 0),
+                            style: const TextStyle(
+                              color: SaColors.text,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            '${p['method'] ?? 'cash'}',
+                            style: const TextStyle(
+                              color: SaColors.textMuted,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                )),
+        ],
+      ),
+    );
+  }
+}
+
+class _MonthlyBars extends StatelessWidget {
+  final List<Map<String, dynamic>> data;
+  final String valueKey;
+  final Color color;
+  final bool money;
+  final String emptyLabel;
+  const _MonthlyBars({
+    required this.data,
+    required this.valueKey,
+    required this.color,
+    this.money = false,
+    required this.emptyLabel,
+  });
+
   @override
-  bool shouldRepaint(covariant _RevenueCurvePainter old) => true;
+  Widget build(BuildContext context) {
+    final values = data
+        .map((e) => (e[valueKey] as num? ?? 0).toDouble())
+        .toList(growable: false);
+    final maxVal = values.isEmpty ? 0.0 : values.reduce(math.max);
+    if (values.isEmpty || maxVal <= 0) {
+      return Center(
+        child: Text(
+          emptyLabel,
+          style: const TextStyle(color: SaColors.textMuted, fontSize: 12),
+        ),
+      );
+    }
+    return LayoutBuilder(builder: (context, constraints) {
+      final h = constraints.maxHeight;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: List.generate(data.length, (i) {
+          final d = data[i];
+          final v = values[i];
+          final ratio = maxVal <= 0 ? 0.0 : v / maxVal;
+          final barH = math.max(3.0, ratio * (h - 38));
+          final month = '${d['month'] ?? ''}';
+          final label = month.length >= 7 ? month.substring(5, 7) : month;
+          return Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (data.length <= 6)
+                    Text(
+                      money ? saNumber(v) : '${v.toInt()}',
+                      style: const TextStyle(
+                        color: SaColors.textMuted,
+                        fontSize: 9,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  const SizedBox(height: 3),
+                  Container(
+                    height: barH,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: [
+                          color.withValues(alpha: 0.35),
+                          color,
+                        ],
+                      ),
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(4),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      color: SaColors.textMuted,
+                      fontSize: 9,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }),
+      );
+    });
+  }
 }

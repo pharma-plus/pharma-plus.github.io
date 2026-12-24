@@ -1,21 +1,16 @@
+/// ========================================================================
+/// PHARMA+ — SUPER ADMIN : PHARMACIES (cycle de vie complet)
+/// Liste réelle (/superadmin/pharmacies), création (/pharmacies),
+/// suspension, archivage, restauration, suppression protégée.
+/// ========================================================================
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import '../../core/l10n/strings.dart';
-import '../../core/utils/validators.dart';
+
 import '../../core/services/api_client.dart';
 import '../../core/services/api_list.dart';
-import '../../core/services/auth_store.dart';
-import '../../core/theme/colors.dart';
-import '../../core/widgets/glass_card.dart';
-import '../../core/widgets/gradient_button.dart';
-import '../../core/widgets/shared/app_search_field.dart';
-import '../../core/widgets/status_chip.dart';
-import 'users_management_page.dart';
+import 'sa_theme.dart';
 
-/// Portail réservé au Super Administrateur PHARMA+ :
-/// statistiques globales, gestion des pharmacies, création, suspension.
 class SuperAdminPortal extends StatefulWidget {
   const SuperAdminPortal({super.key});
 
@@ -24,21 +19,18 @@ class SuperAdminPortal extends StatefulWidget {
 }
 
 class _SuperAdminPortalState extends State<SuperAdminPortal> {
-  Map<String, dynamic>? _global;
+  Map<String, dynamic>? _stats;
   List<Map<String, dynamic>> _pharmacies = [];
   bool _loading = true;
-  bool _loadingMore = false;
   String? _error;
-  String? _q;
-  int _page = 1;
-  final int _limit = 20;
-  bool _hasMore = true;
+  String _query = '';
+  String _status = 'all';
   Timer? _searchDebounce;
 
   @override
   void initState() {
     super.initState();
-    _load(reset: true);
+    _load();
   }
 
   @override
@@ -47,345 +39,446 @@ class _SuperAdminPortalState extends State<SuperAdminPortal> {
     super.dispose();
   }
 
-  Color _statusColor(String? s) {
-    switch (s) {
-      case 'active':
-        return AppColors.success;
-      case 'suspended':
-        return AppColors.danger;
-      case 'deleted':
-        return AppColors.textMuted;
-      default:
-        return AppColors.warning;
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        _loading = _pharmacies.isEmpty;
+        _error = null;
+      });
     }
-  }
-
-  String _licenseLabel(dynamic type, String locale) {
-    switch ('$type') {
-      case 'standard':
-        return S.t('standard', locale);
-      case 'professional':
-        return S.t('professional', locale);
-      case 'enterprise':
-        return S.t('enterprise', locale);
-      default:
-        return S.t('trial', locale);
-    }
-  }
-
-  Future<void> _load({bool reset = false}) async {
-    if (reset) {
-      _page = 1;
-      _pharmacies = [];
-      _hasMore = true;
-      setState(() => _loading = true);
-    } else if (_loadingMore) {
-      return;
-    }
-    setState(() => _loadingMore = !reset);
-    final locale = context.read<AuthStore>().locale;
     final results = await Future.wait([
-      if (reset) ApiClient.instance.get('/pharmacies/global-stats'),
-      ApiClient.instance.get('/pharmacies', query: {
-        'page': _page,
-        'limit': _limit,
-        if (_q != null && _q!.isNotEmpty) 'q': _q!,
-      }),
+      ApiClient.instance.get('/superadmin/dashboard-stats'),
+      ApiClient.instance.get('/superadmin/pharmacies'),
     ]);
-
     if (!mounted) return;
-    if (reset) {
-      final gd = results[0].data;
-      _global = gd is Map<String, dynamic>
-          ? gd
-          : (gd is Map ? Map<String, dynamic>.from(gd) : null);
-    }
-    final listRes = results.last;
+    final statsRes = results[0];
+    final listRes = results[1];
     if (!listRes.success) {
       setState(() {
-        _error = listRes.error?.readableMessage ?? S.t('loadError', locale);
         _loading = false;
-        _loadingMore = false;
+        if (_pharmacies.isEmpty) {
+          _error = listRes.error?.readableMessage ?? 'Erreur de chargement';
+        }
       });
       return;
     }
-    final items = ApiList.of(listRes.data);
-    _page++;
-    if (items.length < _limit) _hasMore = false;
     setState(() {
-      if (reset) {
-        _pharmacies = items;
-      } else {
-        _pharmacies.addAll(items);
+      if (statsRes.success && statsRes.data is Map) {
+        _stats = Map<String, dynamic>.from(statsRes.data as Map);
       }
+      _pharmacies = ApiList.of(listRes.data);
       _loading = false;
-      _loadingMore = false;
       _error = null;
     });
   }
 
+  List<Map<String, dynamic>> get _filtered {
+    final q = _query.toLowerCase();
+    return _pharmacies.where((p) {
+      final matchStatus = _status == 'all' || '${p['status']}' == _status;
+      final matchQuery = q.isEmpty ||
+          '${p['name'] ?? ''}'.toLowerCase().contains(q) ||
+          '${p['slug'] ?? ''}'.toLowerCase().contains(q) ||
+          '${p['city'] ?? ''}'.toLowerCase().contains(q) ||
+          '${p['email'] ?? ''}'.toLowerCase().contains(q);
+      return matchStatus && matchQuery;
+    }).toList();
+  }
+
   Future<void> _create() async {
-    final locale = context.read<AuthStore>().locale;
-    final created = await showDialog<bool>(
+    final created = await showDialog<dynamic>(
       context: context,
       builder: (_) => Dialog(
+        backgroundColor: SaColors.surface,
+        insetPadding: const EdgeInsets.all(16),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: SaColors.border),
+        ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: const PharmacyForm(),
         ),
       ),
     );
-    if (created == true) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(S.t('pharmacyCreated', locale))));
-        _load(reset: true);
-      }
-    }
+    if (created == null || !mounted) return;
+    final note = created is Map ? created['admin_note'] : null;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          note != null
+              ? 'Pharmacie créée. Note administrateur : $note'
+              : 'Pharmacie créée avec succès.',
+        ),
+      ),
+    );
+    _load();
   }
 
-  void _openDetail(Map<String, dynamic> p) {
-    showModalBottomSheet(
+  Future<void> _openDetail(Map<String, dynamic> p) async {
+    final changed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      builder: (_) =>
-          _PharmacyDetail(pharmacy: p, onChanged: () => _load(reset: true)),
+      backgroundColor: Colors.transparent,
+      builder: (_) => _PharmacyDetail(pharmacy: p),
     );
+    if (changed == true) _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    final locale = context.watch<AuthStore>().locale;
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        // Pas de bouton HOME ici : le portail super admin EST la page
-        // d'accueil (aucun HomeShell n'écoute ShellNav pour ce rôle —
-        // l'icône maison n'avait donc aucun effet).
-        title: Row(
-          children: [
-            const Icon(Icons.shield_outlined, color: AppColors.accent),
-            const SizedBox(width: 10),
-            Text(S.t('superAdminPortal', locale)),
-          ],
-        ),
-        actions: [
-          TextButton.icon(
-            onPressed: () => context.read<AuthStore>().signOut(),
-            icon: const Icon(Icons.logout),
-            label: Text(S.t('logout', locale)),
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _create,
-        icon: const Icon(Icons.add_business_outlined),
-        label: Text(S.t('newPharmacy', locale)),
-      ),
-      body: Column(
-        children: [
-          if (_global != null) _GlobalStats(global: _global!, locale: locale),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: ElevatedButton.icon(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => const UsersManagementPage(),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.people_outline),
-              label: Text(S.t('gestion_utilisateurs', locale)),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: AppSearchField(
-              hint: S.t('searchPharmacy', locale),
-              showFilterButton: false,
-              debounceDuration: Duration.zero,
-              onChanged: (v) {
-                _searchDebounce?.cancel();
-                _searchDebounce = Timer(const Duration(milliseconds: 300), () {
-                  if (!mounted) return;
-                  _q = v.trim();
-                  _load(reset: true);
-                });
-              },
-            ),
-          ),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _error != null
-                    ? Center(
-                        child: Text(_error!,
-                            style: const TextStyle(color: Colors.white70)))
-                    : _pharmacies.isEmpty
-                        ? Center(child: Text(S.t('noPharmacies', locale)))
-                        : ListView.builder(
-                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 90),
-                            itemCount: _pharmacies.length + (_hasMore ? 1 : 0),
-                            itemBuilder: (context, i) {
-                              if (i == _pharmacies.length) {
-                                if (!_loadingMore) {
-                                  Future.microtask(() => _load());
-                                }
-                                return const Center(
-                                    child: Padding(
-                                  padding: EdgeInsets.all(16),
-                                  child: CircularProgressIndicator(),
-                                ));
-                              }
-                              final p = _pharmacies[i];
-                              final status = '${p['status']}';
-                              return Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: GlassCard(
-                                  padding: const EdgeInsets.all(14),
-                                  onTap: () => _openDetail(p),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 46,
-                                        height: 46,
-                                        decoration: BoxDecoration(
-                                          gradient: AppColors.goldGradient,
-                                          borderRadius:
-                                              BorderRadius.circular(12),
-                                        ),
-                                        child: const Icon(Icons.local_pharmacy,
-                                            color: Color(0xFF3E2A00)),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text('${p['name']}',
-                                                style: const TextStyle(
-                                                    fontWeight: FontWeight.w800,
-                                                    fontSize: 15)),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                                '@${p['slug']} · ${p['city'] ?? ''}',
-                                                style: const TextStyle(
-                                                    fontSize: 12,
-                                                    color:
-                                                        AppColors.textMuted)),
-                                            const SizedBox(height: 4),
-                                            Wrap(
-                                              spacing: 8,
-                                              children: [
-                                                StatusChip(
-                                                    label: status == 'active'
-                                                        ? S.t('pharmacyActive',
-                                                            locale)
-                                                        : status == 'suspended'
-                                                            ? S.t('suspended',
-                                                                locale)
-                                                            : S.t('deleted',
-                                                                locale),
-                                                    color:
-                                                        _statusColor(status)),
-                                                StatusChip(
-                                                    label: _licenseLabel(
-                                                        p['license_type'],
-                                                        locale),
-                                                    color: AppColors.info),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.end,
-                                        children: [
-                                          Text(
-                                              '${p['nb_users'] ?? 0} ${S.t('nbUsers', locale)}',
-                                              style: const TextStyle(
-                                                  fontSize: 12)),
-                                          Text(
-                                              '${p['nb_branches'] ?? 0} ${S.t('nbBranches', locale)}',
-                                              style: const TextStyle(
-                                                  fontSize: 12)),
-                                          TextButton(
-                                            onPressed: () => _openDetail(p),
-                                            child: Text(S.t('manage', locale)),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
+    if (_loading) return const SaLoading(label: 'Chargement des pharmacies…');
+    if (_error != null && _pharmacies.isEmpty) {
+      return SaErrorView(message: _error!, onRetry: _load);
+    }
+    final ph = (_stats?['pharmacies'] as Map?) ?? const {};
+    final counts = <String, int>{
+      'all': _pharmacies.length,
+      'active': (ph['active'] as num?)?.toInt() ??
+          _pharmacies.where((p) => p['status'] == 'active').length,
+      'trial': (ph['trial'] as num?)?.toInt() ??
+          _pharmacies.where((p) => p['status'] == 'trial').length,
+      'suspended': (ph['suspended'] as num?)?.toInt() ??
+          _pharmacies.where((p) => p['status'] == 'suspended').length,
+      'archived': (ph['archived'] as num?)?.toInt() ??
+          _pharmacies.where((p) => p['status'] == 'archived').length,
+    };
+    final filtered = _filtered;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final pad = w < 600 ? 12.0 : 20.0;
+        final kpiCols = w >= 1180
+            ? 5
+            : w >= 860
+                ? 3
+                : w >= 560
+                    ? 2
+                    : 1;
+        return RefreshIndicator(
+          color: SaColors.emerald,
+          backgroundColor: SaColors.surface,
+          onRefresh: _load,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.all(pad),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Portefeuille pharmacies',
+                          style: TextStyle(
+                            color: SaColors.text,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w900,
                           ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${_pharmacies.length} compte${_pharmacies.length > 1 ? 's' : ''} chargé${_pharmacies.length > 1 ? 's' : ''} depuis /superadmin/pharmacies',
+                          style: const TextStyle(
+                            color: SaColors.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                    SaPrimaryButton(
+                      label: 'Nouvelle pharmacie',
+                      icon: Icons.add_business_outlined,
+                      onPressed: _create,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                GridView.count(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: kpiCols,
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  childAspectRatio: w < 560 ? 4.0 : (kpiCols == 1 ? 3.4 : 2.0),
+                  children: [
+                    SaKpiCard(
+                      label: 'Total',
+                      value: saNumber(counts['all']),
+                      icon: Icons.local_pharmacy_outlined,
+                      accent: SaColors.gold,
+                      caption: 'Tous statuts confondus',
+                    ),
+                    SaKpiCard(
+                      label: 'Actives',
+                      value: saNumber(counts['active']),
+                      icon: Icons.verified_outlined,
+                      accent: SaColors.emerald,
+                      caption: 'Accès complet',
+                    ),
+                    SaKpiCard(
+                      label: 'En essai',
+                      value: saNumber(counts['trial']),
+                      icon: Icons.hourglass_bottom_outlined,
+                      accent: SaColors.info,
+                      caption: 'Statut trial',
+                    ),
+                    SaKpiCard(
+                      label: 'Suspendues',
+                      value: saNumber(counts['suspended']),
+                      icon: Icons.block_outlined,
+                      accent: SaColors.warning,
+                      caption: 'Accès coupé, données conservées',
+                    ),
+                    SaKpiCard(
+                      label: 'Archivées',
+                      value: saNumber(counts['archived']),
+                      icon: Icons.archive_outlined,
+                      accent: SaColors.textMuted,
+                      caption: 'Restaurables',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  onChanged: (v) {
+                    _searchDebounce?.cancel();
+                    _searchDebounce = Timer(const Duration(milliseconds: 200), () {
+                      if (mounted) setState(() => _query = v.trim());
+                    });
+                  },
+                  decoration: const InputDecoration(
+                    hintText: 'Rechercher par nom, slug, ville ou email',
+                    prefixIcon: Icon(Icons.search, color: SaColors.textMuted),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in const [
+                      ('all', 'Toutes'),
+                      ('active', 'Actives'),
+                      ('trial', 'Essai'),
+                      ('suspended', 'Suspendues'),
+                      ('archived', 'Archivées'),
+                    ])
+                      _FilterPill(
+                        label: entry.$2,
+                        count: counts[entry.$1] ?? 0,
+                        active: _status == entry.$1,
+                        color: entry.$1 == 'all'
+                            ? SaColors.gold
+                            : saPharmacyStatusColor(entry.$1),
+                        onTap: () => setState(() => _status = entry.$1),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (filtered.isEmpty)
+                  SaCard(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: SaEmptyState(
+                      icon: Icons.local_pharmacy_outlined,
+                      title: _pharmacies.isEmpty
+                          ? 'Aucune pharmacie'
+                          : 'Aucun résultat',
+                      message: _pharmacies.isEmpty
+                          ? 'Créez la première pharmacie pour démarrer.'
+                          : 'Ajustez la recherche ou le filtre de statut.',
+                      action: _pharmacies.isEmpty
+                          ? SaPrimaryButton(
+                              label: 'Nouvelle pharmacie',
+                              icon: Icons.add_business_outlined,
+                              onPressed: _create,
+                            )
+                          : null,
+                    ),
+                  )
+                else
+                  ...filtered.map((p) => _PharmacyRow(
+                        pharmacy: p,
+                        onTap: () => _openDetail(p),
+                      )),
+                const SizedBox(height: 12),
+              ],
+            ),
           ),
-        ],
+        );
+      },
+    );
+  }
+}
+
+class _FilterPill extends StatelessWidget {
+  final String label;
+  final int count;
+  final bool active;
+  final Color color;
+  final VoidCallback onTap;
+  const _FilterPill({
+    required this.label,
+    required this.count,
+    required this.active,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: active
+              ? color.withValues(alpha: 0.18)
+              : SaColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active ? color.withValues(alpha: 0.5) : SaColors.border,
+          ),
+        ),
+        child: Text(
+          '$label ($count)',
+          style: TextStyle(
+            color: active ? color : SaColors.textSoft,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
       ),
     );
   }
 }
 
-class _GlobalStats extends StatelessWidget {
-  final Map<String, dynamic> global;
-  final String locale;
-  const _GlobalStats({required this.global, required this.locale});
+class _PharmacyRow extends StatelessWidget {
+  final Map<String, dynamic> pharmacy;
+  final VoidCallback onTap;
+  const _PharmacyRow({required this.pharmacy, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    final ph = global['pharmacies'] as Map? ?? {};
-    final tiles = [
-      (S.t('totalPharmacies', locale), '${ph['total'] ?? 0}'),
-      (S.t('active', locale), '${ph['active'] ?? 0}'),
-      (S.t('totalUsers', locale), '${global['users'] ?? 0}'),
-      (S.t('totalSales', locale), '${global['sales'] ?? 0}'),
-      (
-        S.t('totalRevenue', locale),
-        '${(global['revenue'] ?? 0).toString()} MAD'
-      ),
-      (S.t('licenseType', locale), '${global['activeLicenses'] ?? 0}'),
-    ];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-      child: GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 180,
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
-          childAspectRatio: 1.6,
-        ),
-        itemCount: tiles.length,
-        itemBuilder: (context, i) => GlassCard(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
+    final p = pharmacy;
+    final status = p['status']?.toString();
+    final color = saPharmacyStatusColor(status);
+    final licType = p['license_type']?.toString();
+    final licExpiry = p['license_expiry']?.toString();
+    return SaCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      onTap: onTap,
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [SaColors.goldSoft, SaColors.gold],
+              ),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(
+              Icons.local_pharmacy_outlined,
+              color: Color(0xFF1A1F24),
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${p['name'] ?? 'Pharmacie'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: SaColors.text,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '@${p['slug'] ?? ''} · ${p['city'] ?? 'Ville non renseignée'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: SaColors.textMuted,
+                    fontSize: 11.5,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    SaPill(
+                      label: saPharmacyStatusLabel(status),
+                      color: color,
+                      dense: true,
+                    ),
+                    SaPill(
+                      label: licType == null
+                          ? 'Aucune licence'
+                          : '${licType.toUpperCase()}${licExpiry != null ? ' · ${licExpiry.substring(0, 10)}' : ''}',
+                      color: licType == null ? SaColors.textMuted : SaColors.gold,
+                      dense: true,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text(tiles[i].$1,
-                  style: const TextStyle(
-                      fontSize: 12, color: AppColors.textMuted)),
+              _count(Icons.people_outline, '${p['nb_users'] ?? 0}'),
               const SizedBox(height: 4),
-              Text(tiles[i].$2,
-                  style: const TextStyle(
-                      fontSize: 20, fontWeight: FontWeight.w800)),
+              _count(Icons.storefront_outlined, '${p['nb_branches'] ?? 0}'),
             ],
           ),
-        ),
+          const SizedBox(width: 6),
+          const Icon(Icons.chevron_right, color: SaColors.textMuted, size: 20),
+        ],
       ),
+    );
+  }
+
+  Widget _count(IconData icon, String value) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: SaColors.textMuted),
+        const SizedBox(width: 4),
+        Text(
+          value,
+          style: const TextStyle(
+            color: SaColors.textSoft,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ],
     );
   }
 }
 
 class PharmacyForm extends StatefulWidget {
   const PharmacyForm({super.key});
+
   @override
   State<PharmacyForm> createState() => _PharmacyFormState();
 }
@@ -398,6 +491,8 @@ class _PharmacyFormState extends State<PharmacyForm> {
   final _phone = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
+  bool _saving = false;
+  bool _slugTouched = false;
 
   @override
   void dispose() {
@@ -410,150 +505,198 @@ class _PharmacyFormState extends State<PharmacyForm> {
     super.dispose();
   }
 
-  String _license = 'trial';
-  bool _saving = false;
+  String _slugify(String input) {
+    const map = {
+      'à': 'a', 'â': 'a', 'ä': 'a', 'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e',
+      'î': 'i', 'ï': 'i', 'ô': 'o', 'ö': 'o', 'ù': 'u', 'û': 'u', 'ü': 'u',
+      'ç': 'c', 'ñ': 'n',
+    };
+    final buf = StringBuffer();
+    for (final ch in input.toLowerCase().trim().split('')) {
+      final mapped = map[ch] ?? ch;
+      if (RegExp(r'[a-z0-9]').hasMatch(mapped)) {
+        buf.write(mapped);
+      } else if (RegExp(r'[\s_-]').hasMatch(mapped)) {
+        buf.write('-');
+      }
+    }
+    return buf
+        .toString()
+        .replaceAll(RegExp('-+'), '-')
+        .replaceAll(RegExp(r'^-|-$'), '');
+  }
 
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _saving = true);
-    final locale = context.read<AuthStore>().locale;
-    final result = await ApiClient.instance.post('/pharmacies', body: {
+    final body = <String, dynamic>{
       'name': _name.text.trim(),
       'slug': _slug.text.trim().toLowerCase(),
       'city': _city.text.trim().isEmpty ? null : _city.text.trim(),
       'phone': _phone.text.trim().isEmpty ? null : _phone.text.trim(),
-      'admin_email': _email.text.trim(),
-      'admin_password': _password.text.isNotEmpty ? _password.text : null,
-      'license_type': _license,
-    });
+    };
+    if (_email.text.trim().isNotEmpty) {
+      body['admin_email'] = _email.text.trim().toLowerCase();
+      if (_password.text.isNotEmpty) body['admin_password'] = _password.text;
+    }
+    final result = await ApiClient.instance.post('/pharmacies', body: body);
     if (!mounted) return;
+    setState(() => _saving = false);
     if (result.success) {
-      Navigator.pop(context, true);
+      Navigator.pop(
+        context,
+        result.data is Map ? Map<String, dynamic>.from(result.data as Map) : true,
+      );
     } else {
-      setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-            content: Text(
-                result.error?.readableMessage ?? S.t('loadError', locale))),
+          content: Text(result.error?.readableMessage ?? 'Création impossible'),
+        ),
       );
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final locale = context.watch<AuthStore>().locale;
     return Padding(
       padding:
           EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(S.t('newPharmacy', locale),
-                    style: const TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.w800)),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _name,
-                  autovalidateMode: AutovalidateMode.onUserInteraction,
-                  validator: (v) =>
-                      validateRequired(v, S.t('requiredField', locale)),
-                  decoration: InputDecoration(labelText: S.t('name', locale)),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Nouvelle pharmacie',
+                style: TextStyle(
+                  color: SaColors.text,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900,
                 ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _slug,
-                  autovalidateMode: AutovalidateMode.onUserInteraction,
-                  validator: (v) =>
-                      validateRequired(v, S.t('requiredField', locale)),
-                  decoration: InputDecoration(labelText: S.t('slug', locale)),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'La licence s’attribue ensuite depuis « Abonnements & licences ».',
+                style: TextStyle(color: SaColors.textMuted, fontSize: 11.5),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _name,
+                textInputAction: TextInputAction.next,
+                onChanged: (v) {
+                  if (!_slugTouched) {
+                    _slug.text = _slugify(v);
+                  }
+                },
+                validator: (v) =>
+                    (v == null || v.trim().isEmpty) ? 'Nom requis' : null,
+                decoration: const InputDecoration(labelText: 'Nom'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _slug,
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => _slugTouched = true,
+                validator: (v) {
+                  final s = v?.trim() ?? '';
+                  if (s.isEmpty) return 'Slug requis';
+                  if (!RegExp(r'^[a-z0-9]+(?:-[a-z0-9]+)*$').hasMatch(s)) {
+                    return 'Minuscules, chiffres et tirets uniquement';
+                  }
+                  return null;
+                },
+                decoration: const InputDecoration(labelText: 'Slug'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _city,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(labelText: 'Ville'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                textInputAction: TextInputAction.next,
+                validator: (v) {
+                  final s = v?.trim() ?? '';
+                  if (s.isNotEmpty && s.replaceAll(RegExp(r'[^0-9+]'), '').length < 8) {
+                    return 'Numéro invalide';
+                  }
+                  return null;
+                },
+                decoration: const InputDecoration(labelText: 'Téléphone'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _email,
+                keyboardType: TextInputType.emailAddress,
+                textInputAction: TextInputAction.next,
+                validator: (v) {
+                  final s = v?.trim() ?? '';
+                  if (s.isEmpty) return null;
+                  if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(s)) {
+                    return 'Email invalide';
+                  }
+                  return null;
+                },
+                decoration: const InputDecoration(
+                  labelText: 'Email administrateur (optionnel)',
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _city,
-                  decoration: InputDecoration(labelText: S.t('city', locale)),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _password,
+                obscureText: true,
+                validator: (v) {
+                  final s = v ?? '';
+                  if (s.isEmpty) return null;
+                  if (_email.text.trim().isEmpty) {
+                    return 'Renseignez d’abord l’email administrateur';
+                  }
+                  if (s.length < 8) return '8 caractères minimum';
+                  return null;
+                },
+                decoration: const InputDecoration(
+                  labelText: 'Mot de passe administrateur (optionnel)',
                 ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _phone,
-                  autovalidateMode: AutovalidateMode.onUserInteraction,
-                  validator: (v) =>
-                      validatePhone(v, S.t('invalidPhone', locale)),
-                  decoration: InputDecoration(labelText: S.t('phone', locale)),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _email,
-                  autovalidateMode: AutovalidateMode.onUserInteraction,
-                  keyboardType: TextInputType.emailAddress,
-                  validator: (v) =>
-                      validateRequired(v, S.t('requiredField', locale)) ??
-                      validateEmail(v, S.t('invalidEmail', locale)),
-                  decoration:
-                      InputDecoration(labelText: S.t('adminEmail', locale)),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _password,
-                  autovalidateMode: AutovalidateMode.onUserInteraction,
-                  obscureText: true,
-                  validator: (v) {
-                    if (v == null || v.isEmpty) return null;
-                    if (v.length < 8) return S.t('passwordMin8', locale);
-                    return null;
-                  },
-                  decoration:
-                      InputDecoration(labelText: S.t('adminPassword', locale)),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _license,
-                  decoration:
-                      InputDecoration(labelText: S.t('licenseType', locale)),
-                  items: ['trial', 'standard', 'professional', 'enterprise']
-                      .map((l) => DropdownMenuItem(
-                          value: l, child: Text(_licenseText(l, locale))))
-                      .toList(),
-                  onChanged: (v) => setState(() => _license = v ?? 'trial'),
-                ),
-                const SizedBox(height: 20),
-                GradientButton(
-                  label: S.t('createPharmacy', locale),
-                  icon: Icons.add_business_outlined,
-                  loading: _saving,
-                  onPressed: _save,
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: SaSecondaryButton(
+                      label: 'Annuler',
+                      icon: Icons.close,
+                      onPressed:
+                          _saving ? null : () => Navigator.pop(context),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SaPrimaryButton(
+                      label: 'Créer',
+                      icon: Icons.add_business_outlined,
+                      loading: _saving,
+                      onPressed: _save,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
     );
   }
-
-  String _licenseText(String l, String locale) {
-    switch (l) {
-      case 'standard':
-        return S.t('standard', locale);
-      case 'professional':
-        return S.t('professional', locale);
-      case 'enterprise':
-        return S.t('enterprise', locale);
-      default:
-        return S.t('trial', locale);
-    }
-  }
 }
 
 class _PharmacyDetail extends StatefulWidget {
   final Map<String, dynamic> pharmacy;
-  final VoidCallback onChanged;
-  const _PharmacyDetail({required this.pharmacy, required this.onChanged});
+  const _PharmacyDetail({required this.pharmacy});
 
   @override
   State<_PharmacyDetail> createState() => _PharmacyDetailState();
@@ -561,152 +704,496 @@ class _PharmacyDetail extends StatefulWidget {
 
 class _PharmacyDetailState extends State<_PharmacyDetail> {
   Map<String, dynamic>? _stats;
+  List<Map<String, dynamic>> _activity = [];
   bool _loading = true;
   String? _error;
+  bool _actionRunning = false;
+  late String _status;
+
+  String get _id => '${widget.pharmacy['id']}';
 
   @override
   void initState() {
     super.initState();
+    _status = '${widget.pharmacy['status']}';
     _load();
   }
 
   Future<void> _load() async {
-    final result = await ApiClient.instance
-        .get('/pharmacies/${widget.pharmacy['id']}/stats');
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final results = await Future.wait([
+      ApiClient.instance.get('/pharmacies/$_id/stats'),
+      ApiClient.instance
+          .get('/pharmacies/$_id/activity', query: {'limit': 15}),
+    ]);
     if (!mounted) return;
-    if (result.success) {
-      final d = result.data;
-      setState(() => _stats = d is Map<String, dynamic>
-          ? d
-          : (d is Map ? Map<String, dynamic>.from(d) : null));
-    } else {
-      setState(() => _error = result.error?.message);
+    if (!results[0].success) {
+      setState(() {
+        _loading = false;
+        _error = results[0].error?.readableMessage ?? 'Erreur de chargement';
+      });
+      return;
     }
-    if (mounted) {
-      setState(() => _loading = false);
-    }
+    setState(() {
+      final d = results[0].data;
+      _stats = d is Map ? Map<String, dynamic>.from(d) : null;
+      _activity = results[1].success ? ApiList.of(results[1].data) : [];
+      _loading = false;
+    });
   }
 
-  Color _statusColor(String? s) {
-    switch (s) {
-      case 'active':
-        return AppColors.success;
-      case 'suspended':
-        return AppColors.danger;
-      case 'deleted':
-        return AppColors.textMuted;
-      default:
-        return AppColors.warning;
-    }
+  Future<bool> _confirm(String title, String message, {bool danger = false}) {
+    return saConfirm(
+      context,
+      title: title,
+      message: message,
+      confirmLabel: danger ? 'Confirmer' : 'Valider',
+      danger: danger,
+    );
   }
 
-  Future<void> _toggleStatus(String status) async {
-    final locale = context.read<AuthStore>().locale;
-    final result = await ApiClient.instance.post(
-        '/pharmacies/${widget.pharmacy['id']}/status',
-        body: {'status': status});
+  Future<void> _runAction({
+    required String path,
+    Map<String, dynamic>? body,
+    required String successLabel,
+  }) async {
+    if (_actionRunning) return;
+    setState(() => _actionRunning = true);
+    final result =
+        await ApiClient.instance.post(path, body: body ?? const {});
     if (!mounted) return;
+    setState(() => _actionRunning = false);
     if (result.success) {
-      widget.onChanged();
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(S.t('statusUpdated', locale))));
+      final meta = result.meta;
+      final revoked = meta?['revoked_sessions'];
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            revoked != null && (revoked is num) && revoked > 0
+                ? '$successLabel · $revoked session(s) révoquée(s)'
+                : successLabel,
+          ),
+        ),
+      );
+      Navigator.pop(context, true);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-            content: Text(
-                result.error?.readableMessage ?? S.t('loadError', locale))),
+          content: Text(result.error?.readableMessage ?? 'Action impossible'),
+        ),
       );
     }
   }
 
+  Future<void> _changeStatus(String next) async {
+    final ok = await _confirm(
+      next == 'suspended' ? 'Suspendre la pharmacie ?' : 'Activer la pharmacie ?',
+      next == 'suspended'
+          ? 'L’accès sera coupé et les sessions actives révoquées. Les données sont conservées.'
+          : 'La pharmacie et ses utilisateurs retrouveront l’accès.',
+    );
+    if (!ok) return;
+    await _runAction(
+      path: '/pharmacies/$_id/status',
+      body: {'status': next},
+      successLabel: next == 'suspended'
+          ? 'Pharmacie suspendue'
+          : 'Pharmacie activée',
+    );
+  }
+
+  Future<void> _archive() async {
+    final ok = await _confirm(
+      'Archiver la pharmacie ?',
+      'Le compte devient inactif mais reste restaurable à tout moment. '
+          'Les sessions actives seront révoquées.',
+      danger: true,
+    );
+    if (!ok) return;
+    await _runAction(
+      path: '/pharmacies/$_id/archive',
+      successLabel: 'Pharmacie archivée',
+    );
+  }
+
+  Future<void> _restore() async {
+    final ok = await _confirm(
+      'Restaurer la pharmacie ?',
+      'Le compte sera réactivé (statut active).',
+    );
+    if (!ok) return;
+    await _runAction(
+      path: '/pharmacies/$_id/restore',
+      successLabel: 'Pharmacie restaurée',
+    );
+  }
+
+  Future<void> _delete() async {
+    final name = '${widget.pharmacy['name'] ?? ''}';
+    final slug = '${widget.pharmacy['slug'] ?? ''}';
+    final typed = await saPrompt(
+      context,
+      title: 'Suppression définitive',
+      message:
+          'Cette opération est irréversible côté accès : le statut passe à '
+          '« deleted » et toutes les sessions sont révoquées. L’historique '
+          'comptable est conservé (aucune purge SQL).\n\n'
+          'Saisissez exactement le nom « $name » ou le slug « $slug ».',
+      label: 'Nom ou slug exact',
+      confirmLabel: 'Supprimer définitivement',
+      danger: true,
+    );
+    if (typed == null || !mounted) return;
+    final t = typed.trim();
+    if (t != name && t != slug) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('La saisie ne correspond ni au nom ni au slug.'),
+        ),
+      );
+      return;
+    }
+    await _runAction(
+      path: '/pharmacies/$_id/delete',
+      body: {'confirmText': t},
+      successLabel: 'Pharmacie supprimée (historique conservé)',
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final locale = context.watch<AuthStore>().locale;
     final p = widget.pharmacy;
-    final status = '${p['status']}';
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
+    final color = saPharmacyStatusColor(_status);
+    final deletable = _status == 'trial' ||
+        _status == 'suspended' ||
+        _status == 'archived';
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.9,
+      ),
+      decoration: const BoxDecoration(
+        color: SaColors.surface,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border(
+          top: BorderSide(color: SaColors.border),
+          left: BorderSide(color: SaColors.border),
+          right: BorderSide(color: SaColors.border),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text('${p['name']}',
-                      style: const TextStyle(
-                          fontSize: 20, fontWeight: FontWeight.w800)),
-                ),
-                StatusChip(
-                    label: status == 'active'
-                        ? S.t('pharmacyActive', locale)
-                        : status == 'suspended'
-                            ? S.t('suspended', locale)
-                            : S.t('deleted', locale),
-                    color: _statusColor(status)),
-              ],
+            Container(
+              margin: const EdgeInsets.only(top: 10),
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: SaColors.border,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-            const SizedBox(height: 6),
-            Text('@${p['slug']} · ${p['city'] ?? ''} · ${p['phone'] ?? ''}',
-                style: const TextStyle(color: AppColors.textMuted)),
-            const SizedBox(height: 16),
-            if (_loading)
-              const Center(child: CircularProgressIndicator())
-            else if (_error != null)
-              Text(_error!, style: const TextStyle(color: Colors.white70))
-            else if (_stats != null)
-              Expanded(
-                child: ListView(
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              '${p['name'] ?? 'Pharmacie'}',
+                              style: const TextStyle(
+                                color: SaColors.text,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            SaPill(
+                              label: saPharmacyStatusLabel(_status),
+                              color: color,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '@${p['slug'] ?? ''} · ${p['city'] ?? '—'} · ${p['phone'] ?? '—'}',
+                          style: const TextStyle(
+                            color: SaColors.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    icon: const Icon(Icons.close, color: SaColors.textMuted),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, color: SaColors.border),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _StatRow(
-                        S.t('nbUsers', locale), '${_stats!['users'] ?? 0}'),
-                    _StatRow(S.t('nbBranches', locale),
-                        '${_stats!['branches'] ?? 0}'),
-                    _StatRow(S.t('medications', locale),
-                        '${_stats!['medications'] ?? 0}'),
-                    _StatRow(S.t('sales', locale),
-                        '${_stats!['sales']?['total'] ?? 0}'),
-                    _StatRow(S.t('totalRevenue', locale),
-                        '${(_stats!['revenue']?['total'] ?? 0)} MAD'),
-                    _StatRow(S.t('licenseExpiry', locale),
-                        '${_stats!['license']?['expiry_date'] ?? '—'}'),
-                    const SizedBox(height: 16),
-                    if (status == 'active')
-                      GradientButton(
-                        label: S.t('suspend', locale),
-                        icon: Icons.block,
-                        onPressed: () => _toggleStatus('suspended'),
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 28),
+                        child: SaLoading(label: 'Chargement des statistiques…'),
                       )
-                    else
-                      GradientButton(
-                        label: S.t('reactivate', locale),
-                        icon: Icons.check_circle,
-                        onPressed: () => _toggleStatus('active'),
+                    else if (_error != null)
+                      SaErrorView(message: _error!, onRetry: _load)
+                    else ...[
+                      _statsGrid(),
+                      const SizedBox(height: 16),
+                      _actions(deletable),
+                      const SizedBox(height: 20),
+                      const SaSectionHeader(
+                        title: 'Historique administratif',
+                        subtitle: 'Dernières actions auditées (audit_logs)',
                       ),
+                      const SizedBox(height: 10),
+                      if (_activity.isEmpty)
+                        const Text(
+                          'Aucune action enregistrée pour cette pharmacie.',
+                          style: TextStyle(
+                            color: SaColors.textMuted,
+                            fontSize: 12,
+                          ),
+                        )
+                      else
+                        ..._activity.map(_activityRow),
+                    ],
                   ],
                 ),
               ),
+            ),
           ],
         ),
       ),
     );
   }
-}
 
-class _StatRow extends StatelessWidget {
-  final String label;
-  final String value;
-  const _StatRow(this.label, this.value);
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(label, style: const TextStyle(color: AppColors.textMuted)),
-            Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
-          ],
-        ),
+  Widget _statsGrid() {
+    final s = _stats ?? const {};
+    final lic = (s['license'] as Map?) ?? const {};
+    final tiles = [
+      ('Utilisateurs', saNumber(s['users'] ?? 0), Icons.people_outline),
+      ('Ventes clôturées', saNumber(s['sales'] ?? 0), Icons.receipt_long_outlined),
+      ('Chiffre d’affaires', saMoney(s['revenue'] ?? 0), Icons.trending_up_outlined),
+      (
+        'Licence',
+        lic.isEmpty
+            ? 'Non attribuée'
+            : '${lic['type'] ?? '—'} · ${lic['status'] ?? '—'}',
+        Icons.workspace_premium_outlined,
+      ),
+      (
+        'Expiration licence',
+        lic['expiry_date'] != null
+            ? saDate(lic['expiry_date'], withTime: false)
+            : '—',
+        Icons.event_outlined,
+      ),
+    ];
+    return LayoutBuilder(builder: (context, c) {
+      final cols = c.maxWidth >= 640 ? 3 : 2;
+      return GridView.count(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        crossAxisCount: cols,
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: c.maxWidth >= 640 ? 1.9 : 1.7,
+        children: [
+          for (final t in tiles)
+            SaCard(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Row(
+                    children: [
+                      SaIconBadge(icon: t.$3, color: SaColors.gold, size: 26),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          t.$1,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: SaColors.textMuted,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    t.$2,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: SaColors.text,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
       );
+    });
+  }
+
+  Widget _actions(bool deletable) {
+    final buttons = <Widget>[];
+    if (_status == 'trial') {
+      buttons.add(SaPrimaryButton(
+        label: 'Activer',
+        icon: Icons.check_circle_outline,
+        loading: _actionRunning,
+        onPressed: () => _changeStatus('active'),
+      ));
+      buttons.add(SaSecondaryButton(
+        label: 'Suspendre',
+        icon: Icons.block_outlined,
+        color: SaColors.warning,
+        onPressed: _actionRunning ? null : () => _changeStatus('suspended'),
+      ));
+      buttons.add(SaSecondaryButton(
+        label: 'Archiver',
+        icon: Icons.archive_outlined,
+        onPressed: _actionRunning ? null : _archive,
+      ));
+    } else if (_status == 'active') {
+      buttons.add(SaSecondaryButton(
+        label: 'Suspendre',
+        icon: Icons.block_outlined,
+        color: SaColors.warning,
+        onPressed: _actionRunning ? null : () => _changeStatus('suspended'),
+      ));
+      buttons.add(SaSecondaryButton(
+        label: 'Archiver',
+        icon: Icons.archive_outlined,
+        onPressed: _actionRunning ? null : _archive,
+      ));
+    } else if (_status == 'suspended') {
+      buttons.add(SaPrimaryButton(
+        label: 'Réactiver',
+        icon: Icons.check_circle_outline,
+        loading: _actionRunning,
+        onPressed: () => _changeStatus('active'),
+      ));
+      buttons.add(SaSecondaryButton(
+        label: 'Archiver',
+        icon: Icons.archive_outlined,
+        onPressed: _actionRunning ? null : _archive,
+      ));
+    } else if (_status == 'archived') {
+      buttons.add(SaPrimaryButton(
+        label: 'Restaurer',
+        icon: Icons.restore,
+        loading: _actionRunning,
+        onPressed: _restore,
+      ));
+    }
+    if (deletable) {
+      buttons.add(SaSecondaryButton(
+        label: 'Supprimer',
+        icon: Icons.delete_outline,
+        color: SaColors.danger,
+        onPressed: _actionRunning ? null : _delete,
+      ));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(spacing: 10, runSpacing: 10, children: buttons),
+        if (_status == 'active')
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Suppression définitive indisponible sur une pharmacie active : '
+              'la suspendre ou l’archiver au préalable.',
+              style: TextStyle(color: SaColors.textMuted, fontSize: 11),
+            ),
+          ),
+        if (_status == 'deleted')
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Compte supprimé : accès révoqué, historique conservé.',
+              style: TextStyle(color: SaColors.textMuted, fontSize: 11),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _activityRow(Map<String, dynamic> a) {
+    final oldV = a['old_values'];
+    final newV = a['new_values'];
+    String? transition;
+    if (oldV is Map && newV is Map && newV['status'] != null) {
+      transition = '${oldV['status'] ?? '—'} → ${newV['status']}';
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SaIconBadge(
+            icon: Icons.history,
+            color: SaColors.gold,
+            size: 30,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${a['action'] ?? 'action'}',
+                  style: const TextStyle(
+                    color: SaColors.text,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  [
+                    if (transition != null) transition,
+                    if (a['module'] != null) 'module ${a['module']}',
+                    saDate(a['created_at']),
+                  ].join(' · '),
+                  style: const TextStyle(
+                    color: SaColors.textMuted,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

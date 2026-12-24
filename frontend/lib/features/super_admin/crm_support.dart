@@ -1,20 +1,15 @@
 /// ========================================================================
-/// PHARMA+ — SUPER ADMIN : CRM, SUPPORT ET TICKETS
+/// PHARMA+ — SUPER ADMIN : CRM & SUPPORT
+/// Prospects, tickets support et factures — routes Edge réelles :
+/// /superadmin/prospects, /superadmin/tickets, /superadmin/invoices.
+/// Lecture + création uniquement (aucune route de modification/suppression
+/// n'existe côté Edge : aucun bouton inerte n'est affiché).
 /// ========================================================================
-/// Gestion des prospects, tickets support, contacts commerciaux et communication.
-/// ========================================================================
-
-import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
-import '../../../core/l10n/strings.dart';
-import '../../../core/services/api_client.dart';
-import '../../../core/services/auth_store.dart';
-import '../../../core/theme/colors.dart';
-import '../../../core/widgets/glass_card.dart';
-import '../../../core/widgets/gradient_button.dart';
-import '../../../core/widgets/shared/app_search_field.dart';
-import '../../../core/widgets/status_chip.dart';
+
+import '../../core/services/api_client.dart';
+import '../../core/services/api_list.dart';
+import 'sa_theme.dart';
 
 class CRMSupportPage extends StatefulWidget {
   const CRMSupportPage({super.key});
@@ -24,432 +19,886 @@ class CRMSupportPage extends StatefulWidget {
 }
 
 class _CRMSupportPageState extends State<CRMSupportPage> {
-  List<Map<String, dynamic>> _prospects = [];
-  List<Map<String, dynamic>> _tickets = [];
-  Map<String, dynamic>? _stats;
+  String _tab = 'prospects';
   bool _loading = true;
   String? _error;
-  String _activeTab = 'prospects';
-  String _searchQuery = '';
-  Timer? _debounce;
-
-  static const _tabs = [
-    ('prospects', Icons.people_outline, 'Prospects'),
-    ('tickets', Icons.support_agent_outlined, 'Tickets'),
-  ];
+  String _query = '';
+  Map<String, dynamic>? _stats;
+  List<Map<String, dynamic>> _prospects = [];
+  List<Map<String, dynamic>> _tickets = [];
+  List<Map<String, dynamic>> _invoices = [];
+  List<Map<String, dynamic>> _pharmacies = [];
 
   @override
   void initState() {
     super.initState();
-    _loadAll();
+    _load();
   }
 
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    super.dispose();
+  Future<void> _load() async {
+    setState(() {
+      _loading = _prospects.isEmpty && _tickets.isEmpty && _invoices.isEmpty;
+      _error = null;
+    });
+    final results = await Future.wait([
+      ApiClient.instance.get('/superadmin/dashboard-stats'),
+      ApiClient.instance.get('/superadmin/prospects'),
+      ApiClient.instance.get('/superadmin/tickets'),
+      ApiClient.instance.get('/superadmin/invoices'),
+      ApiClient.instance.get('/superadmin/pharmacies'),
+    ]);
+    if (!mounted) return;
+    final failed = [results[1], results[2], results[3]]
+        .where((r) => !r.success)
+        .toList();
+    setState(() {
+      if (results[0].success && results[0].data is Map) {
+        _stats = Map<String, dynamic>.from(results[0].data as Map);
+      }
+      _prospects = ApiList.of(results[1].data);
+      _tickets = ApiList.of(results[2].data);
+      _invoices = ApiList.of(results[3].data);
+      _pharmacies = ApiList.of(results[4].data);
+      _loading = false;
+      _error = failed.isEmpty
+          ? null
+          : (failed.first.error?.readableMessage ?? 'Erreur de chargement');
+    });
   }
 
-  Future<void> _loadAll() async {
-    setState(() => _loading = true);
-    try {
-      final results = await Future.wait([
-        ApiClient.instance.get('/superadmin/dashboard-stats'),
-        ApiClient.instance.get('/support/tickets', query: {'limit': 50}),
-      ]);
-      if (!mounted) return;
-      setState(() {
-        _stats = (results[0].success ? results[0].data : null)
-            as Map<String, dynamic>?;
-        _tickets = List<Map<String, dynamic>>.from(
-            (results[1].success ? results[1].data : []) as List);
-        _loading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _error = e.toString();
-        _loading = false;
-      });
-    }
+  List<Map<String, dynamic>> _filter(List<Map<String, dynamic>> rows) {
+    final q = _query.toLowerCase();
+    if (q.isEmpty) return rows;
+    return rows.where((r) {
+      return r.values.any((v) => '$v'.toLowerCase().contains(q));
+    }).toList();
   }
 
-  Future<void> _createTicket() async {
-    final result = await showDialog<bool>(
+  Future<void> _create(String kind) async {
+    final saved = await showDialog<bool>(
       context: context,
-      builder: (_) => TicketFormDialog(),
+      builder: (_) => switch (kind) {
+        'prospect' => const _ProspectDialog(),
+        'ticket' => _TicketDialog(pharmacies: _pharmacies),
+        _ => _InvoiceDialog(pharmacies: _pharmacies),
+      },
     );
-    if (result == true && mounted) _loadAll();
+    if (saved == true && mounted) _load();
   }
 
   @override
   Widget build(BuildContext context) {
-    final locale = context.read<AuthStore>().locale;
-    final filteredTickets = _tickets
-        .where((t) =>
-            _searchQuery.isEmpty ||
-            (t['subject']
-                    ?.toString()
-                    .toLowerCase()
-                    .contains(_searchQuery.toLowerCase()) ??
-                false) ||
-            (t['pharmacy_name']
-                    ?.toString()
-                    .toLowerCase()
-                    .contains(_searchQuery.toLowerCase()) ??
-                false))
-        .toList();
+    final stats = _stats ?? const {};
+    final kpis = [
+      ('Pharmacies', saNumber((stats['pharmacies'] as Map?)?['total'] ?? 0),
+          Icons.local_pharmacy_outlined, SaColors.gold),
+      ('Prospects', saNumber(stats['prospects'] ?? 0),
+          Icons.person_search_outlined, SaColors.info),
+      ('Tickets', saNumber(stats['tickets'] ?? 0),
+          Icons.support_agent_outlined, SaColors.warning),
+      ('Licences actives', saNumber(stats['activeLicenses'] ?? 0),
+          Icons.workspace_premium_outlined, SaColors.emerald),
+    ];
+    final rows = _filter(switch (_tab) {
+      'prospects' => _prospects,
+      'tickets' => _tickets,
+      _ => _invoices,
+    });
+    final createLabel = switch (_tab) {
+      'prospects' => 'Nouveau prospect',
+      'tickets' => 'Nouveau ticket',
+      _ => 'Nouvelle facture',
+    };
 
-    return Scaffold(
-      backgroundColor: _kSuperAdminDark,
-      appBar: AppBar(
-        backgroundColor: _kSuperAdminDark.withValues(alpha: 0.95),
-        elevation: 0,
-        leading: const ShellBackButton(),
-        title: const Text('CRM & Support',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
-        actions: [
-          GradientButton(
-            label: 'Nouveau ticket',
-            icon: Icons.add_circle_outline,
-            onPressed: _createTicket,
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: _CRMKPI(stats: _stats, locale: locale),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-            child: Row(
-              children: _tabs
-                  .map((e) => _TabChip(
-                        keyId: e.$1,
-                        icon: e.$2,
-                        label: e.$3,
-                        active: _activeTab == e.$1,
-                        onTap: () => setState(() => _activeTab = e.$1),
-                      ))
-                  .toList(),
+    return Column(
+      children: [
+        Expanded(
+          child: RefreshIndicator(
+            color: SaColors.emerald,
+            backgroundColor: SaColors.surface,
+            onRefresh: _load,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 10,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Relation client',
+                            style: TextStyle(
+                              color: SaColors.text,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          SizedBox(height: 3),
+                          Text(
+                            'Prospects, tickets support et factures consolidés',
+                            style: TextStyle(
+                              color: SaColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                      SaPrimaryButton(
+                        label: createLabel,
+                        icon: Icons.add,
+                        onPressed: () => _create(_tab == 'prospects'
+                            ? 'prospect'
+                            : _tab == 'tickets'
+                                ? 'ticket'
+                                : 'invoice'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      for (final k in kpis)
+                        SizedBox(
+                          width: 170,
+                          child: SaKpiCard(
+                            label: k.$1,
+                            value: k.$2,
+                            icon: k.$3,
+                            accent: k.$4,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _TabChip(
+                        label: 'Prospects (${_prospects.length})',
+                        icon: Icons.person_search_outlined,
+                        active: _tab == 'prospects',
+                        onTap: () => setState(() => _tab = 'prospects'),
+                      ),
+                      _TabChip(
+                        label: 'Tickets (${_tickets.length})',
+                        icon: Icons.support_agent_outlined,
+                        active: _tab == 'tickets',
+                        onTap: () => setState(() => _tab = 'tickets'),
+                      ),
+                      _TabChip(
+                        label: 'Factures (${_invoices.length})',
+                        icon: Icons.receipt_long_outlined,
+                        active: _tab == 'invoices',
+                        onTap: () => setState(() => _tab = 'invoices'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    onChanged: (v) => setState(() => _query = v.trim()),
+                    decoration: const InputDecoration(
+                      hintText: 'Rechercher dans la liste',
+                      prefixIcon: Icon(Icons.search, color: SaColors.textMuted),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: SaPill(
+                        label: _error!,
+                        color: SaColors.danger,
+                        icon: Icons.error_outline,
+                      ),
+                    ),
+                  if (_loading)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 40),
+                      child: SaLoading(label: 'Chargement du CRM…'),
+                    )
+                  else if (rows.isEmpty)
+                    SaCard(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: SaEmptyState(
+                        icon: Icons.inbox_outlined,
+                        title: 'Aucun élément',
+                        message: _query.isEmpty
+                            ? 'Créez un premier enregistrement avec le bouton ci-dessus.'
+                            : 'Aucun résultat pour cette recherche.',
+                      ),
+                    )
+                  else
+                    ...rows.map(_rowForTab),
+                ],
+              ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
-            child: AppSearchField(
-              hint: 'Rechercher tickets',
-              onChanged: (v) {
-                _debounce?.cancel();
-                _debounce = Timer(const Duration(milliseconds: 300), () {
-                  if (mounted) setState(() => _searchQuery = v.trim());
-                });
-              },
-            ),
-          ),
-          Expanded(
-            child: _loading
-                ? const Center(
-                    child: CircularProgressIndicator(color: _kSuperAdminGold))
-                : _activeTab == 'tickets'
-                    ? _buildTicketsList(filteredTickets, locale)
-                    : _buildProspectsList(locale),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
-  Widget _buildTicketsList(List<Map<String, dynamic>> tickets, String locale) {
-    return GlassCard(
-      radius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ...tickets
-              .take(15)
-              .map((t) => Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+  Widget _rowForTab(Map<String, dynamic> r) {
+    if (_tab == 'prospects') {
+      return _CrmRow(
+        icon: Icons.person_outline,
+        color: SaColors.info,
+        title: '${r['name'] ?? 'Prospect'}',
+        subtitle: [
+          if (r['company'] != null && '${r['company']}'.isNotEmpty)
+            '${r['company']}',
+          if (r['email'] != null && '${r['email']}'.isNotEmpty) '${r['email']}',
+          if (r['phone'] != null && '${r['phone']}'.isNotEmpty) '${r['phone']}',
+        ].join(' · '),
+        trailing: saMoney(r['estimated_value'] ?? 0),
+        pillLabel: '${r['status'] ?? 'new'}',
+        pillColor: SaColors.info,
+        onTap: () => _showDetail('Prospect', r),
+      );
+    }
+    if (_tab == 'tickets') {
+      final status = '${r['status'] ?? 'open'}';
+      final color = status == 'open'
+          ? SaColors.warning
+          : (status == 'resolved' || status == 'closed')
+              ? SaColors.emerald
+              : SaColors.info;
+      return _CrmRow(
+        icon: Icons.support_agent_outlined,
+        color: color,
+        title: '${r['subject'] ?? 'Ticket'}',
+        subtitle:
+            '${r['pharmacy_name'] ?? 'Pharmacie inconnue'} · priorité ${r['priority'] ?? '—'} · ${saDate(r['created_at'])}',
+        trailing: '',
+        pillLabel: status,
+        pillColor: color,
+        onTap: () => _showDetail('Ticket', r),
+      );
+    }
+    final status = '${r['status'] ?? 'unpaid'}';
+    final color = status == 'paid' ? SaColors.emerald : SaColors.warning;
+    return _CrmRow(
+      icon: Icons.receipt_long_outlined,
+      color: SaColors.gold,
+      title: 'Facture ${r['number'] ?? '—'}',
+      subtitle:
+          '${r['pharmacy_name'] ?? 'Pharmacie inconnue'} · ${saDate(r['created_at'])}',
+      trailing: saMoney(r['total'] ?? r['amount'] ?? 0),
+      pillLabel: status,
+      pillColor: color,
+      onTap: () => _showDetail('Facture', r),
+    );
+  }
+
+  void _showDetail(String title, Map<String, dynamic> r) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.8,
+        ),
+        decoration: const BoxDecoration(
+          color: SaColors.surface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+          border: Border.fromBorderSide(BorderSide(color: SaColors.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          color: SaColors.text,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close, color: SaColors.textMuted),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...r.entries.map(
+                  (e) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                                color:
-                                    _kSuperAdminAccent.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(10)),
-                            child: Icon(Icons.support_agent,
-                                color: _kSuperAdminAccent, size: 16)),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(t['subject'] as String? ?? 'Ticket',
-                                  style: const TextStyle(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 14)),
-                              Text(
-                                  '${t['pharmacy_name'] ?? ''} · ${t['status'] ?? '—'}',
-                                  style: TextStyle(
-                                      color: Colors.white60, fontSize: 11)),
-                            ],
+                        SizedBox(
+                          width: 130,
+                          child: Text(
+                            e.key,
+                            style: const TextStyle(
+                              color: SaColors.textMuted,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                                t['created_at']?.toString().substring(0, 16) ??
-                                    '',
-                                style: TextStyle(
-                                    color: Colors.white60, fontSize: 11)),
-                            StatusChip(
-                              label: t['status'] == 'open'
-                                  ? 'Ouvert'
-                                  : t['status'] == 'closed'
-                                      ? 'Fermé'
-                                      : 'En cours',
-                              color: t['status'] == 'open'
-                                  ? Colors.orange
-                                  : Colors.green,
+                        Expanded(
+                          child: Text(
+                            '${e.value}',
+                            style: const TextStyle(
+                              color: SaColors.textSoft,
+                              fontSize: 12.5,
                             ),
-                          ],
+                          ),
                         ),
                       ],
                     ),
-                  ))
-              .toList(),
-          if (tickets.isEmpty)
-            Center(
-                child: Text('Aucun ticket',
-                    style: TextStyle(color: Colors.white70))),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProspectsList(String locale) {
-    return GlassCard(
-      radius: BorderRadius.circular(16),
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Prospects commerciaux',
-              style: const TextStyle(color: Colors.white70, fontSize: 14)),
-          const SizedBox(height: 12),
-          Text('Aucun prospect enregistré',
-              style: TextStyle(color: Colors.white60)),
-          const SizedBox(height: 16),
-          GradientButton(
-            label: 'Ajouter un prospect',
-            icon: Icons.person_add,
-            onPressed: () {},
+                  ),
+                ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
 }
 
-/// Donnée d'une tuile KPI du CRM (utilitaire local).
-class _Item {
-  final String label;
-  final String value;
+class _CrmRow extends StatelessWidget {
   final IconData icon;
   final Color color;
-  const _Item(this.label, this.value, this.icon, this.color);
-}
-
-class _CRMKPI extends StatelessWidget {
-  final Map<String, dynamic>? stats;
-  final String locale;
-  const _CRMKPI({required this.stats, required this.locale});
+  final String title;
+  final String subtitle;
+  final String trailing;
+  final String pillLabel;
+  final Color pillColor;
+  final VoidCallback onTap;
+  const _CrmRow({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.subtitle,
+    required this.trailing,
+    required this.pillLabel,
+    required this.pillColor,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final ph = stats?['pharmacies'] as Map? ?? {};
-    final lic = stats?['licenses'] as Map? ?? {};
-    final items = [
-      _Item('Pharmacies totales', '${ph['total'] ?? 0}', Icons.local_pharmacy,
-          Colors.white),
-      _Item(
-          'Actives', '${ph['active'] ?? 0}', Icons.check_circle, Colors.green),
-      _Item(
-          'Suspendues', '${ph['suspended'] ?? 0}', Icons.block, Colors.orange),
-      _Item('Licences actives', '${lic['active'] ?? 0}', Icons.verified,
-          Colors.green),
-      _Item('Expirant bientôt', '${lic['expiring_soon'] ?? 0}', Icons.schedule,
-          Colors.orange),
-      _Item('Utilisateurs', '${stats?['users']?['total'] ?? 0}', Icons.people,
-          Colors.white),
-    ];
-    return Row(
-      children: items
-          .map((e) => _KPIItem(e.label, e.value, e.icon, e.color))
-          .toList(),
-    );
-  }
-
-  Widget _KPIItem(String label, String value, IconData icon, Color color) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: _kSuperAdminSurface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return SaCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(13),
+      onTap: onTap,
+      child: Row(
+        children: [
+          SaIconBadge(icon: icon, color: color, size: 36),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label,
-                    style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600)),
-                Icon(icon, color: color, size: 18),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: SaColors.text,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: SaColors.textMuted,
+                    fontSize: 11,
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(value,
-                style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w900)),
-          ],
-        ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              SaPill(label: pillLabel, color: pillColor, dense: true),
+              if (trailing.isNotEmpty) ...[
+                const SizedBox(height: 5),
+                Text(
+                  trailing,
+                  style: const TextStyle(
+                    color: SaColors.text,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
       ),
     );
   }
 }
 
 class _TabChip extends StatelessWidget {
-  final String keyId;
-  final IconData icon;
   final String label;
+  final IconData icon;
   final bool active;
   final VoidCallback onTap;
-  const _TabChip(
-      {required this.keyId,
-      required this.icon,
-      required this.label,
-      required this.active,
-      required this.onTap});
+  const _TabChip({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(right: 10),
-      child: ChoiceChip(
-        label: Row(
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: active
+              ? SaColors.emerald.withValues(alpha: 0.16)
+              : SaColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active
+                ? SaColors.emerald.withValues(alpha: 0.45)
+                : SaColors.border,
+          ),
+        ),
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 16, color: active ? Colors.white : Colors.white70),
+            Icon(icon,
+                size: 15, color: active ? SaColors.emerald : SaColors.textMuted),
             const SizedBox(width: 6),
-            Text(label,
-                style: TextStyle(
-                    color: active ? Colors.white : Colors.white70,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 12)),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? SaColors.text : SaColors.textSoft,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ],
         ),
-        selected: active,
-        onSelected: (_) => onTap(),
-        selectedColor: _kSuperAdminGold,
-        backgroundColor: Colors.white.withValues(alpha: 0.1),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
     );
   }
 }
 
-class TicketFormDialog extends StatefulWidget {
-  const TicketFormDialog();
+class _ProspectDialog extends StatefulWidget {
+  const _ProspectDialog();
 
   @override
-  State<TicketFormDialog> createState() => _TicketFormDialogState();
+  State<_ProspectDialog> createState() => _ProspectDialogState();
 }
 
-class _TicketFormDialogState extends State<TicketFormDialog> {
-  final _subject = TextEditingController();
-  final _description = TextEditingController();
-  final _pharmacyId = TextEditingController();
-  bool _saving = false;
+class _ProspectDialogState extends State<_ProspectDialog> {
   final _formKey = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _company = TextEditingController();
+  final _email = TextEditingController();
+  final _phone = TextEditingController();
+  final _value = TextEditingController();
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _company.dispose();
+    _email.dispose();
+    _phone.dispose();
+    _value.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() => _saving = true);
+    final r = await ApiClient.instance.post('/superadmin/prospects', body: {
+      'name': _name.text.trim(),
+      'company': _company.text.trim().isEmpty ? null : _company.text.trim(),
+      'email': _email.text.trim().isEmpty ? null : _email.text.trim(),
+      'phone': _phone.text.trim().isEmpty ? null : _phone.text.trim(),
+      'estimated_value':
+          double.tryParse(_value.text.trim().replaceAll(',', '.')) ?? 0,
+    });
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (r.success) {
+      Navigator.pop(context, true);
+    } else {
+      _snack(context, r.error?.readableMessage ?? 'Création impossible');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: _kSuperAdminSurface,
-      title: const Text('Nouveau ticket'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 600),
-        child: SingleChildScrollView(
-          child: Form(
-            key: _formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  controller: _subject,
-                  decoration: const InputDecoration(labelText: 'Sujet'),
-                  validator: (v) => v == null || v.isEmpty ? 'Requis' : null,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _description,
-                  decoration: const InputDecoration(labelText: 'Description'),
-                  maxLines: 3,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _pharmacyId,
-                  decoration: const InputDecoration(labelText: 'ID Pharmacie'),
-                  keyboardType: TextInputType.number,
-                ),
-              ],
+    return _DialogShell(
+      title: 'Nouveau prospect',
+      saving: _saving,
+      onSave: _save,
+      child: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextFormField(
+              controller: _name,
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? 'Nom requis' : null,
+              decoration: const InputDecoration(labelText: 'Nom *'),
             ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _company,
+              decoration: const InputDecoration(labelText: 'Société'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Email'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'Téléphone'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _value,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration:
+                  const InputDecoration(labelText: 'Valeur estimée (MAD)'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TicketDialog extends StatefulWidget {
+  final List<Map<String, dynamic>> pharmacies;
+  const _TicketDialog({required this.pharmacies});
+
+  @override
+  State<_TicketDialog> createState() => _TicketDialogState();
+}
+
+class _TicketDialogState extends State<_TicketDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _subject = TextEditingController();
+  final _description = TextEditingController();
+  String? _pharmacyId;
+  String _priority = 'medium';
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _subject.dispose();
+    _description.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_pharmacyId == null) {
+      _snack(context, 'Sélectionnez une pharmacie');
+      return;
+    }
+    setState(() => _saving = true);
+    final r = await ApiClient.instance.post('/superadmin/tickets', body: {
+      'subject': _subject.text.trim(),
+      'description': _description.text.trim().isEmpty
+          ? null
+          : _description.text.trim(),
+      'pharmacy_id': _pharmacyId,
+      'priority': _priority,
+    });
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (r.success) {
+      Navigator.pop(context, true);
+    } else {
+      _snack(context, r.error?.readableMessage ?? 'Création impossible');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _DialogShell(
+      title: 'Nouveau ticket support',
+      saving: _saving,
+      onSave: _save,
+      child: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.pharmacies.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: SaPill(
+                  label: 'Aucune pharmacie disponible',
+                  color: SaColors.warning,
+                ),
+              ),
+            DropdownButtonFormField<String>(
+              initialValue: _pharmacyId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Pharmacie *'),
+              items: widget.pharmacies
+                  .map((p) => DropdownMenuItem<String>(
+                        value: '${p['id']}',
+                        child: Text(
+                          '${p['name']} (${p['slug']})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ))
+                  .toList(),
+              onChanged: (v) => setState(() => _pharmacyId = v),
+              validator: (v) => v == null ? 'Pharmacie requise' : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _subject,
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? 'Sujet requis' : null,
+              decoration: const InputDecoration(labelText: 'Sujet *'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _description,
+              maxLines: 3,
+              decoration: const InputDecoration(labelText: 'Description'),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _priority,
+              decoration: const InputDecoration(labelText: 'Priorité'),
+              items: const [
+                DropdownMenuItem(value: 'low', child: Text('Basse')),
+                DropdownMenuItem(value: 'medium', child: Text('Moyenne')),
+                DropdownMenuItem(value: 'high', child: Text('Haute')),
+                DropdownMenuItem(value: 'urgent', child: Text('Urgente')),
+              ],
+              onChanged: (v) => setState(() => _priority = v ?? 'medium'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InvoiceDialog extends StatefulWidget {
+  final List<Map<String, dynamic>> pharmacies;
+  const _InvoiceDialog({required this.pharmacies});
+
+  @override
+  State<_InvoiceDialog> createState() => _InvoiceDialogState();
+}
+
+class _InvoiceDialogState extends State<_InvoiceDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _number = TextEditingController();
+  final _amount = TextEditingController();
+  String? _pharmacyId;
+  String _status = 'unpaid';
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _number.dispose();
+    _amount.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_pharmacyId == null) {
+      _snack(context, 'Sélectionnez une pharmacie');
+      return;
+    }
+    setState(() => _saving = true);
+    final r = await ApiClient.instance.post('/superadmin/invoices', body: {
+      'number': _number.text.trim(),
+      'pharmacy_id': _pharmacyId,
+      'amount': double.tryParse(_amount.text.trim().replaceAll(',', '.')) ?? 0,
+      'status': _status,
+    });
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (r.success) {
+      Navigator.pop(context, true);
+    } else {
+      _snack(context, r.error?.readableMessage ?? 'Création impossible');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _DialogShell(
+      title: 'Nouvelle facture',
+      saving: _saving,
+      onSave: _save,
+      child: Form(
+        key: _formKey,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: _pharmacyId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Pharmacie *'),
+              items: widget.pharmacies
+                  .map((p) => DropdownMenuItem<String>(
+                        value: '${p['id']}',
+                        child: Text(
+                          '${p['name']} (${p['slug']})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ))
+                  .toList(),
+              onChanged: (v) => setState(() => _pharmacyId = v),
+              validator: (v) => v == null ? 'Pharmacie requise' : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _number,
+              validator: (v) =>
+                  (v == null || v.trim().isEmpty) ? 'Numéro requis' : null,
+              decoration: const InputDecoration(labelText: 'Numéro *'),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _amount,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              validator: (v) {
+                final n = double.tryParse((v ?? '').trim().replaceAll(',', '.'));
+                if (n == null || n <= 0) return 'Montant valide requis';
+                return null;
+              },
+              decoration: const InputDecoration(labelText: 'Montant (MAD) *'),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _status,
+              decoration: const InputDecoration(labelText: 'Statut'),
+              items: const [
+                DropdownMenuItem(value: 'unpaid', child: Text('Impayée')),
+                DropdownMenuItem(value: 'paid', child: Text('Payée')),
+                DropdownMenuItem(value: 'cancelled', child: Text('Annulée')),
+              ],
+              onChanged: (v) => setState(() => _status = v ?? 'unpaid'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DialogShell extends StatelessWidget {
+  final String title;
+  final Widget child;
+  final bool saving;
+  final VoidCallback onSave;
+  const _DialogShell({
+    required this.title,
+    required this.child,
+    required this.saving,
+    required this.onSave,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: SaColors.surface,
+      insetPadding: const EdgeInsets.all(16),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: SaColors.border),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  color: SaColors.text,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 14),
+              child,
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: SaSecondaryButton(
+                      label: 'Annuler',
+                      icon: Icons.close,
+                      onPressed:
+                          saving ? null : () => Navigator.pop(context, false),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SaPrimaryButton(
+                      label: 'Créer',
+                      icon: Icons.check,
+                      loading: saving,
+                      onPressed: onSave,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Annuler')),
-        GradientButton(
-          label: 'Créer',
-          icon: Icons.add,
-          onPressed: _saving ? null : () => Navigator.pop(context, true),
-          loading: _saving,
-        ),
-      ],
     );
   }
 }
 
-const Color _kSuperAdminDark = AppColors.graphite;
-const Color _kSuperAdminSurface = AppColors.graphiteDark;
-const Color _kSuperAdminGold = AppColors.champagne;
-const Color _kSuperAdminAccent = AppColors.sageGreen;
-
-class ShellBackButton extends StatelessWidget {
-  const ShellBackButton({super.key});
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-        icon: const Icon(Icons.arrow_back, color: Colors.white70),
-        onPressed: () => Navigator.of(context).pop());
-  }
+void _snack(BuildContext context, String message) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(message)),
+  );
 }

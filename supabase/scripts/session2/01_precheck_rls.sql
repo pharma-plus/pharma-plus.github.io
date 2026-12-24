@@ -1,28 +1,51 @@
 -- ============================================================================
--- SESSION 2 — PRÉCONTRÔLE RLS
--- LECTURE SEULE — AUCUNE MODIFICATION
--- Exécuter sur le staging avant d'appliquer la migration.
+-- SESSION 2 — PRÉCONTRÔLE RLS (LECTURE SEULE, AUCUNE MODIFICATION)
+-- À exécuter sur le STAGING avant d'appliquer :
+--   supabase/migrations/20261223140000_session2_pharmacy_isolation_rls.sql
+--
+-- IMPORTANT : ne jamais exécuter ce diagnostic comme substitut de tests sur la
+-- production. Le staging Supabase (fsonhwzqkxbpltbwkgvz) doit être actif pour
+-- dérouler 02_test_rls_isolation.sql sous rôle authenticated.
 -- ============================================================================
 
--- A. Colonnes et types des tables concernées
+-- A. Contexte d'exécution
 SELECT
-    table_name,
-    column_name,
-    data_type,
-    udt_name,
-    is_nullable
-FROM information_schema.columns
-WHERE table_schema = 'public'
-  AND table_name IN (
-    'users',
-    'user_sessions',
-    'audit_logs',
-    'roles',
-    'role_permissions'
-  )
-ORDER BY table_name, ordinal_position;
+    current_database() AS database_name,
+    current_user AS current_role,
+    session_user AS session_role,
+    version() AS postgres_version;
 
--- B. Contraintes et relations (clés étrangères)
+-- B. Rôles clés et capacité de contournement RLS
+SELECT
+    r.rolname,
+    r.rolsuper,
+    r.rolbypassrls,
+    r.rolcanlogin,
+    pg_has_role(current_user, r.rolname, 'USAGE') AS current_user_has_role
+FROM pg_roles r
+WHERE r.rolname IN (
+    current_user, 'postgres', 'supabase_admin', 'service_role',
+    'authenticated', 'anon'
+)
+ORDER BY r.rolname;
+
+-- C. Colonnes et types des cinq tables concernées
+SELECT
+    c.table_name,
+    c.ordinal_position,
+    c.column_name,
+    c.data_type,
+    c.udt_name,
+    c.is_nullable,
+    c.column_default
+FROM information_schema.columns c
+WHERE c.table_schema = 'public'
+  AND c.table_name IN (
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+  )
+ORDER BY c.table_name, c.ordinal_position;
+
+-- D. Contraintes et clés étrangères
 SELECT
     tc.table_name,
     tc.constraint_name,
@@ -39,110 +62,202 @@ LEFT JOIN information_schema.constraint_column_usage ccu
    AND tc.constraint_schema = ccu.constraint_schema
 WHERE tc.constraint_schema = 'public'
   AND tc.table_name IN (
-    'users',
-    'user_sessions',
-    'audit_logs',
-    'roles',
-    'role_permissions'
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
   )
-ORDER BY tc.table_name, tc.constraint_name;
+ORDER BY tc.table_name, tc.constraint_name, kcu.ordinal_position;
 
--- C. Toutes les politiques RLS existantes sur ces tables
+-- E. Toutes les politiques RLS actuellement présentes sur les cinq tables
 SELECT
-    schemaname,
-    tablename,
-    policyname,
-    permissive,
-    roles,
-    cmd,
-    qual,
-    with_check
-FROM pg_policies
-WHERE schemaname = 'public'
-  AND tablename IN (
-    'users',
-    'user_sessions',
-    'audit_logs',
-    'roles',
-    'role_permissions'
+    p.schemaname,
+    p.tablename,
+    p.policyname,
+    p.permissive,
+    p.roles,
+    p.cmd,
+    p.qual,
+    p.with_check
+FROM pg_policies p
+WHERE p.schemaname = 'public'
+  AND p.tablename IN (
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
   )
-ORDER BY tablename, policyname;
+ORDER BY p.tablename, p.policyname;
 
--- D. État RLS, FORCE RLS et propriétaire des tables
+-- F. Inventaire ciblé des politiques obsolètes/dangereuses à retirer
+SELECT
+    p.tablename,
+    p.policyname,
+    p.cmd,
+    p.roles,
+    CASE
+        WHEN p.policyname = 'tenant_isolation' THEN 'LEGACY_TENANT_ISOLATION'
+        WHEN p.cmd = 'ALL' THEN 'FOR_ALL_A_REMPLACER'
+        WHEN coalesce(p.qual, '') ILIKE '%app.pharmacy_id%'
+          OR coalesce(p.with_check, '') ILIKE '%app.pharmacy_id%' THEN 'LEGACY_APP_PHARMACY_ID'
+        WHEN p.policyname LIKE 's2_%' THEN 'SESSION2_EXISTANT'
+        WHEN p.policyname LIKE '%_pharmacy_isolation%' THEN 'ANCIEN_BROUILLON_SESSION2'
+        ELSE 'AUTRE'
+    END AS classification
+FROM pg_policies p
+WHERE p.schemaname = 'public'
+  AND p.tablename IN (
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+  )
+ORDER BY p.tablename, p.policyname;
+
+-- G. État RLS, FORCE RLS et propriétaire des tables
 SELECT
     n.nspname AS schema_name,
     c.relname AS table_name,
     c.relrowsecurity AS rls_enabled,
     c.relforcerowsecurity AS force_rls,
-    pg_get_userbyid(c.relowner) AS owner
+    pg_get_userbyid(c.relowner) AS owner,
+    c.relkind
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public'
   AND c.relname IN (
-    'users',
-    'user_sessions',
-    'audit_logs',
-    'roles',
-    'role_permissions'
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
   )
 ORDER BY c.relname;
 
--- E. Fonctions existantes liées à la pharmacie ou au super admin
+-- H. Fonctions existantes liées (identité, tenant, garde super admin)
 SELECT
     n.nspname,
     p.proname,
     pg_get_function_identity_arguments(p.oid) AS arguments,
     pg_get_userbyid(p.proowner) AS owner,
     p.prosecdef AS security_definer,
-    p.proconfig
+    p.provolatile,
+    p.proconfig,
+    p.proacl
 FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = 'public'
   AND (
-    p.proname ILIKE '%super_admin%'
-    OR p.proname ILIKE '%pharmacy%'
-    OR p.proname ILIKE '%current_user%'
-    OR p.proname ILIKE '%fn_%'
+    p.proname LIKE 'fn_current_user%'
+    OR p.proname LIKE 'fn_role_%'
+    OR p.proname LIKE 'fn_guard_%'
+    OR p.proname IN ('fn_apply_tenant_rls', 'guard_superadmin_flag')
+    OR p.proname LIKE 'fn_session2%'
   )
 ORDER BY p.proname;
 
--- F. Vérification des fonctions candidates (doivent exister après migration)
-SELECT
-    to_regprocedure('public.fn_current_user_pharmacy_id()') AS pharmacy_function,
-    to_regprocedure('public.fn_current_user_is_super_admin()') AS super_admin_function,
-    to_regprocedure('public.fn_role_ids_in_current_pharmacy()') AS role_function;
-
--- G. RLS activé sur toutes les tables concernées
+-- I. Dépendances éventuelles vers l'ancienne fonction de brouillon
 SELECT
     c.relname AS table_name,
-    c.relrowsecurity AS rls_enabled,
-    c.relforcerowsecurity AS force_rls,
-    pg_get_userbyid(c.relowner) AS owner
-FROM pg_class c
+    pol.policyname,
+    pg_get_expr(pol.polqual, pol.polrelid) AS qual,
+    pg_get_expr(pol.polwithcheck, pol.polrelid) AS with_check
+FROM pg_policy pol
+JOIN pg_class c ON c.oid = pol.polrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public'
-  AND c.relname = ANY(ARRAY[
-    'users',
-    'user_sessions',
-    'audit_logs',
-    'roles',
-    'role_permissions'
-  ])
-ORDER BY c.relname;
-
--- H. Privilèges EXECUTE sur les fonctions candidates (avant migration)
-SELECT
-    n.nspname,
-    p.proname,
-    pg_get_function_identity_arguments(p.oid) AS arguments,
-    pg_get_userbyid(p.proowner) AS owner,
-    p.prosecdef AS security_definer
-FROM pg_proc p
-JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname = 'public'
-  AND p.proname IN (
-    'fn_current_user_pharmacy_id',
-    'fn_current_user_is_super_admin',
-    'fn_role_ids_in_current_pharmacy'
+  AND c.relname IN (
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
   )
-ORDER BY p.proname;
+  AND (
+    pg_get_expr(pol.polqual, pol.polrelid) ILIKE '%fn_role_ids_in_current_pharmacy%'
+    OR pg_get_expr(pol.polwithcheck, pol.polrelid) ILIKE '%fn_role_ids_in_current_pharmacy%'
+    OR pg_get_expr(pol.polqual, pol.polrelid) ILIKE '%fn_current_user_%'
+    OR pg_get_expr(pol.polwithcheck, pol.polrelid) ILIKE '%fn_current_user_%'
+  )
+ORDER BY c.relname, pol.policyname;
+
+-- J. Privilèges de tables pour anon / authenticated
+SELECT
+    t.tablename,
+    has_table_privilege('anon', 'public.' || t.tablename, 'SELECT') AS anon_select,
+    has_table_privilege('anon', 'public.' || t.tablename, 'INSERT') AS anon_insert,
+    has_table_privilege('anon', 'public.' || t.tablename, 'UPDATE') AS anon_update,
+    has_table_privilege('anon', 'public.' || t.tablename, 'DELETE') AS anon_delete,
+    has_table_privilege('authenticated', 'public.' || t.tablename, 'SELECT') AS auth_select,
+    has_table_privilege('authenticated', 'public.' || t.tablename, 'INSERT') AS auth_insert,
+    has_table_privilege('authenticated', 'public.' || t.tablename, 'UPDATE') AS auth_update,
+    has_table_privilege('authenticated', 'public.' || t.tablename, 'DELETE') AS auth_delete
+FROM (VALUES
+    ('users'), ('user_sessions'), ('audit_logs'), ('roles'), ('role_permissions')
+) AS t(tablename)
+ORDER BY t.tablename;
+
+-- K. Volumétrie et états des comptes / pharmacies (aucune donnée nominative)
+SELECT
+    'users_total' AS metric, count(*)::text AS value FROM public.users
+UNION ALL
+SELECT 'users_active', count(*)::text FROM public.users WHERE status = 'active'
+UNION ALL
+SELECT 'users_inactive_or_locked', count(*)::text FROM public.users WHERE status <> 'active'
+UNION ALL
+SELECT 'users_super_admin', count(*)::text FROM public.users WHERE is_super_admin IS TRUE
+UNION ALL
+SELECT 'users_sans_pharmacie', count(*)::text FROM public.users WHERE pharmacy_id IS NULL
+UNION ALL
+SELECT 'users_sans_role', count(*)::text FROM public.users WHERE role_id IS NULL
+UNION ALL
+SELECT 'pharmacies_total', count(*)::text FROM public.pharmacies
+UNION ALL
+SELECT 'pharmacies_actives_ou_trial', count(*)::text FROM public.pharmacies WHERE status IN ('active', 'trial')
+UNION ALL
+SELECT 'pharmacies_suspendues_archivees_supprimees', count(*)::text FROM public.pharmacies WHERE status NOT IN ('active', 'trial')
+UNION ALL
+SELECT 'roles_globaux_systeme', count(*)::text FROM public.roles WHERE pharmacy_id IS NULL AND is_system IS TRUE
+UNION ALL
+SELECT 'roles_pharmacie', count(*)::text FROM public.roles WHERE pharmacy_id IS NOT NULL
+UNION ALL
+SELECT 'role_permissions_total', count(*)::text FROM public.role_permissions
+UNION ALL
+SELECT 'sessions_total', count(*)::text FROM public.user_sessions
+UNION ALL
+SELECT 'audit_logs_total', count(*)::text FROM public.audit_logs;
+
+-- L. Écarts auth.users <-> public.users (résolution identité id puis email)
+DO $$
+DECLARE
+  v_auth_exists boolean;
+  v_by_id bigint := 0;
+  v_by_email bigint := 0;
+  v_unmapped bigint := 0;
+BEGIN
+  SELECT to_regclass('auth.users') IS NOT NULL INTO v_auth_exists;
+  IF v_auth_exists THEN
+    EXECUTE $q$
+      SELECT count(*) FROM auth.users au
+       WHERE EXISTS (SELECT 1 FROM public.users u WHERE u.id = au.id)
+    $q$ INTO v_by_id;
+    EXECUTE $q$
+      SELECT count(*) FROM auth.users au
+       WHERE lower(coalesce(au.email, '')) <> ''
+         AND EXISTS (
+           SELECT 1 FROM public.users u
+            WHERE lower(u.email::text) = lower(au.email)
+         )
+    $q$ INTO v_by_email;
+    EXECUTE $q$
+      SELECT count(*) FROM auth.users au
+       WHERE NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = au.id)
+         AND NOT (
+           lower(coalesce(au.email, '')) <> ''
+           AND EXISTS (
+             SELECT 1 FROM public.users u
+              WHERE lower(u.email::text) = lower(au.email)
+           )
+         )
+    $q$ INTO v_unmapped;
+    RAISE NOTICE 'auth.users: mapped_by_id=%, mapped_by_email=%, unmapped=%',
+      v_by_id, v_by_email, v_unmapped;
+  ELSE
+    RAISE NOTICE 'auth.users absent (base non Supabase ?)';
+  END IF;
+END $$;
+
+-- M. Politiques RLS : synthèse par table (nombre attendu après migration)
+SELECT
+    tablename,
+    count(*) AS policy_count
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename IN (
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+  )
+GROUP BY tablename
+ORDER BY tablename;

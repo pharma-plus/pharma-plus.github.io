@@ -1,84 +1,152 @@
+/// ========================================================================
+/// PHARMA+ — SUPER ADMIN : WHATSAPP
+/// Page honnête : aucun fournisseur WhatsApp n'est configuré. Les routes
+/// Edge /whatsapp/* répondent 503 NOT_CONFIGURED. Aucune donnée simulée.
+/// ========================================================================
 import 'package:flutter/material.dart';
 
-/// PHARMA+ - SUPER ADMIN : GESTION WHATSAPP
-///
-/// PAGE HONNÊTE « NON CONFIGURÉE »
-///
-/// Les routes Edge Function /whatsapp/*, /chatbot/* n'existent pas encore
-/// côté backend (projet Supabase lwepnnecnrqdzadesyqo, fonction pharma-api).
-/// Cette page ne simule aucun envoi et n'expose aucun token.
-///
-/// Quand les routes seront déployées (autorisation propriétaire requise),
-/// cette page pourra être remplacée par une vraie gestion WhatsApp :
-/// configuration globale, gestion des connexions, modèles de messages,
-/// historiques, statuts d'envoi, journal d'activité.
+import 'sa_theme.dart';
+
 class WhatsAppManagementPage extends StatelessWidget {
   const WhatsAppManagementPage({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('WhatsApp — Super Admin'),
-        automaticallyImplyLeading: false,
-      ),
-      body: Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error_outline, size: 64, color: Colors.amber),
-              SizedBox(height: 20),
-              Text(
-                'WhatsApp — Non configuré',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-              ),
-              SizedBox(height: 16),
-              Text(
-                'La gestion WhatsApp du Super Admin n’est pas encore '
-                'disponible. Aucune route Edge Function /whatsapp/*, '
-                '/chatbot/* n’est déployée sur le projet Supabase '
-                'lwepnnecnrqdzadesyqo (fonction pharma-api).',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: Colors.white70),
-              ),
-              SizedBox(height: 24),
-              Text(
-                'Étapes pour activer (autorisation propriétaire requise) :',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-              ),
-              SizedBox(height: 12),
-              _etape('1. Créer les routes Edge /whatsapp/* et /chatbot/*'),
-              _etape(
-                  '2. Déployer l’Edge Function pharma-api (workflow manuel)'),
-              _etape('3. Remplacer cette page par une vraie gestion WhatsApp'),
-              SizedBox(height: 24),
-              Text(
-                'Aucune donnée WhatsApp n’est exposée, aucun token n’est stocké '
-                'dans cette page.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: Colors.white54),
-              ),
-            ],
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Canal WhatsApp',
+            style: TextStyle(
+              color: SaColors.text,
+              fontSize: 20,
+              fontWeight: FontWeight.w900,
+            ),
           ),
-        ),
+          const SizedBox(height: 3),
+          const Text(
+            'Intégration messagerie de la plateforme',
+            style: TextStyle(color: SaColors.textMuted, fontSize: 12),
+          ),
+          const SizedBox(height: 16),
+          SaCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const SaIconBadge(
+                      icon: Icons.chat_bubble_outline,
+                      color: SaColors.warning,
+                      size: 40,
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'WhatsApp — non configuré',
+                        style: TextStyle(
+                          color: SaColors.text,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    SaPill(
+                      label: '503 NOT_CONFIGURED',
+                      color: SaColors.warning,
+                      dense: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Les routes Edge /whatsapp/conversations et /whatsapp/send '
+                  'existent mais répondent « WhatsApp n’est pas configuré. '
+                  'Aucun fournisseur ni route backend n’est déployé. »\n\n'
+                  'Cette page n’affiche aucune conversation fictive, n’envoie '
+                  'aucun message et ne stocke aucun jeton.',
+                  style: TextStyle(
+                    color: SaColors.textSoft,
+                    fontSize: 12.5,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Divider(color: SaColors.border, height: 1),
+                const SizedBox(height: 14),
+                const SaSectionHeader(
+                  title: 'Pour activer le canal',
+                  subtitle: 'Prérequis techniques avant toute mise en service',
+                ),
+                const SizedBox(height: 10),
+                const _Step(
+                  n: '1',
+                  text:
+                      'Choisir et configurer un fournisseur WhatsApp Business (identifiants et webhook).',
+                ),
+                const _Step(
+                  n: '2',
+                  text:
+                      'Renseigner les secrets côté Supabase Edge et implémenter les handlers /whatsapp/*.',
+                ),
+                const _Step(
+                  n: '3',
+                  text:
+                      'Remplacer cette page par la gestion réelle (conversations, modèles, statuts d’envoi).',
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
+}
 
-  Widget _etape(String texte) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Text(
-          texte,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 13, color: Colors.white70),
-        ),
-      );
+class _Step extends StatelessWidget {
+  final String n;
+  final String text;
+  const _Step({required this.n, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 22,
+            height: 22,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: SaColors.gold.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Text(
+              n,
+              style: const TextStyle(
+                color: SaColors.goldSoft,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: const TextStyle(
+                color: SaColors.textSoft,
+                fontSize: 12,
+                height: 1.4,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

@@ -1,203 +1,91 @@
 -- ============================================================================
--- SESSION 2 — ROLLBACK RLS
--- Restaure l'état précédent des politiques RLS sur les cinq tables.
--- NE DÉSACTIVE PAS AVEUGLEMENT RLS.
--- Ne supprime pas de données.
--- Ne utilise PAS DROP CASCADE.
+-- SESSION 2 — ROLLBACK CIBLÉ DE LA MIGRATION RLS
+-- ============================================================================
+-- Retire UNIQUEMENT les objets créés par :
+--   supabase/migrations/20261223140000_session2_pharmacy_isolation_rls.sql
+--   (politiques s2_*, triggers trg_s2_*, fonctions fn_* Session 2).
+--
+-- NE DÉSACTIVE PAS RLS : les cinq tables restent sous RLS active, sans
+-- politique Session 2 => déni par défaut pour anon/authenticated (aucune
+-- réouverture de l'ancien modèle `tenant_isolation` vulnérable).
+-- Aucun DROP CASCADE, aucune donnée supprimée.
+--
+-- Les politiques historiques supprimées par la migration (tenant_isolation,
+-- *_pharmacy_isolation*, FOR ALL) ne sont PAS restaurées automatiquement :
+-- les restaurer exigerait une décision explicite et le snapshot de sauvegarde
+-- session2-backups/rls-20261224-112526.
+-- Les durcissements de privilèges (anon révoqué, audit_logs append-only)
+-- restent en place volontairement.
 -- ============================================================================
 
 BEGIN;
 
--- ----------------------------------------------------------------------------
--- 1. Supprimer les politiques de la migration 20261223140000
--- ============================================================================
+-- 1. Triggers Session 2
+DROP TRIGGER IF EXISTS trg_s2_guard_users_sensitive_write ON public.users;
+DROP TRIGGER IF EXISTS trg_s2_guard_roles_write ON public.roles;
 
--- public.users : supprimer les 5 politiques créées par la migration
-DO $$
-BEGIN
-    -- Les politiques suivantes ont été créées par la migration.
-    -- On les supprime uniquement si elles existent.
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'users'
-          AND policyname = 'users_pharmacy_isolation_select'
-    ) THEN
-        DROP POLICY "users_pharmacy_isolation_select" ON public.users;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'users'
-          AND policyname = 'users_pharmacy_isolation_insert'
-    ) THEN
-        DROP POLICY "users_pharmacy_isolation_insert" ON public.users;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'users'
-          AND policyname = 'users_pharmacy_isolation_update'
-    ) THEN
-        DROP POLICY "users_pharmacy_isolation_update" ON public.users;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'users'
-          AND policyname = 'users_pharmacy_isolation_delete'
-    ) THEN
-        DROP POLICY "users_pharmacy_isolation_delete" ON public.users;
-    END IF;
-END $$;
+-- 2. Politiques Session 2 (liste nominative, sans CASCADE)
+DROP POLICY IF EXISTS s2_users_select ON public.users;
+DROP POLICY IF EXISTS s2_users_insert ON public.users;
+DROP POLICY IF EXISTS s2_users_update ON public.users;
+DROP POLICY IF EXISTS s2_users_delete ON public.users;
 
--- public.user_sessions : supprimer les 5 politiques
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'user_sessions'
-          AND policyname = 'user_sessions_pharmacy_isolation_select'
-    ) THEN
-        DROP POLICY "user_sessions_pharmacy_isolation_select" ON public.user_sessions;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'user_sessions'
-          AND policyname = 'user_sessions_pharmacy_isolation_insert'
-    ) THEN
-        DROP POLICY "user_sessions_pharmacy_isolation_insert" ON public.user_sessions;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'user_sessions'
-          AND policyname = 'user_sessions_pharmacy_isolation_update'
-    ) THEN
-        DROP POLICY "user_sessions_pharmacy_isolation_update" ON public.user_sessions;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'user_sessions'
-          AND policyname = 'user_sessions_pharmacy_isolation_delete'
-    ) THEN
-        DROP POLICY "user_sessions_pharmacy_isolation_delete" ON public.user_sessions;
-    END IF;
-END $$;
+DROP POLICY IF EXISTS s2_user_sessions_select ON public.user_sessions;
+DROP POLICY IF EXISTS s2_user_sessions_insert ON public.user_sessions;
+DROP POLICY IF EXISTS s2_user_sessions_update ON public.user_sessions;
+DROP POLICY IF EXISTS s2_user_sessions_delete ON public.user_sessions;
 
--- public.audit_logs : supprimer les 2 politiques (SELECT et INSERT)
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'audit_logs'
-          AND policyname = 'audit_logs_pharmacy_isolation_select'
-    ) THEN
-        DROP POLICY "audit_logs_pharmacy_isolation_select" ON public.audit_logs;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'audit_logs'
-          AND policyname = 'audit_logs_pharmacy_isolation_insert'
-    ) THEN
-        DROP POLICY "audit_logs_pharmacy_isolation_insert" ON public.audit_logs;
-    END IF;
-END $$;
+DROP POLICY IF EXISTS s2_audit_logs_select ON public.audit_logs;
+DROP POLICY IF EXISTS s2_audit_logs_insert ON public.audit_logs;
 
--- public.roles : supprimer les 5 politiques
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'roles'
-          AND policyname = 'roles_pharmacy_isolation_select'
-    ) THEN
-        DROP POLICY "roles_pharmacy_isolation_select" ON public.roles;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'roles'
-          AND policyname = 'roles_pharmacy_isolation_insert'
-    ) THEN
-        DROP POLICY "roles_pharmacy_isolation_insert" ON public.roles;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'roles'
-          AND policyname = 'roles_pharmacy_isolation_update'
-    ) THEN
-        DROP POLICY "roles_pharmacy_isolation_update" ON public.roles;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'roles'
-          AND policyname = 'roles_pharmacy_isolation_delete'
-    ) THEN
-        DROP POLICY "roles_pharmacy_isolation_delete" ON public.roles;
-    END IF;
-END $$;
+DROP POLICY IF EXISTS s2_roles_select ON public.roles;
+DROP POLICY IF EXISTS s2_roles_insert ON public.roles;
+DROP POLICY IF EXISTS s2_roles_update ON public.roles;
+DROP POLICY IF EXISTS s2_roles_delete ON public.roles;
 
--- public.role_permissions : supprimer les 5 politiques
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'role_permissions'
-          AND policyname = 'role_permissions_pharmacy_isolation_select'
-    ) THEN
-        DROP POLICY "role_permissions_pharmacy_isolation_select" ON public.role_permissions;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'role_permissions'
-          AND policyname = 'role_permissions_pharmacy_isolation_insert'
-    ) THEN
-        DROP POLICY "role_permissions_pharmacy_isolation_insert" ON public.role_permissions;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'role_permissions'
-          AND policyname = 'role_permissions_pharmacy_isolation_update'
-    ) THEN
-        DROP POLICY "role_permissions_pharmacy_isolation_update" ON public.role_permissions;
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_policies
-        WHERE schemaname = 'public' AND tablename = 'role_permissions'
-          AND policyname = 'role_permissions_pharmacy_isolation_delete'
-    ) THEN
-        DROP POLICY "role_permissions_pharmacy_isolation_delete" ON public.role_permissions;
-    END IF;
-END $$;
+DROP POLICY IF EXISTS s2_role_permissions_select ON public.role_permissions;
+DROP POLICY IF EXISTS s2_role_permissions_insert ON public.role_permissions;
+DROP POLICY IF EXISTS s2_role_permissions_update ON public.role_permissions;
+DROP POLICY IF EXISTS s2_role_permissions_delete ON public.role_permissions;
 
--- ----------------------------------------------------------------------------
--- 2. Supprimer les fonctions SECURITY DEFINER créées par la migration
--- ----------------------------------------------------------------------------
-DROP FUNCTION IF EXISTS public.fn_role_ids_in_current_pharmacy();
-DROP FUNCTION IF EXISTS public.fn_current_user_is_super_admin();
+-- 3. Fonctions Session 2 (signatures exactes, sans CASCADE)
+DROP FUNCTION IF EXISTS public.fn_guard_users_sensitive_write();
+DROP FUNCTION IF EXISTS public.fn_guard_roles_write();
+DROP FUNCTION IF EXISTS public.fn_role_editable_by_current_user(uuid);
+DROP FUNCTION IF EXISTS public.fn_role_in_current_scope(uuid);
+DROP FUNCTION IF EXISTS public.fn_current_user_is_pharmacy_admin();
 DROP FUNCTION IF EXISTS public.fn_current_user_pharmacy_id();
+DROP FUNCTION IF EXISTS public.fn_current_user_is_super_admin();
+DROP FUNCTION IF EXISTS public.fn_current_app_user_id();
 
--- ----------------------------------------------------------------------------
--- 3. Vérification post-rollback
--- ============================================================================
-
-SELECT
-    schemaname,
-    tablename,
-    policyname,
-    roles,
-    cmd,
-    qual
-FROM pg_policies
-WHERE schemaname = 'public'
-  AND tablename IN (
-    'users',
-    'user_sessions',
-    'audit_logs',
-    'roles',
-    'role_permissions'
-  )
-ORDER BY tablename, policyname;
+-- 4. RLS reste active (déni par défaut, aucune réouverture)
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.role_permissions ENABLE ROW LEVEL SECURITY;
 
 COMMIT;
 
 -- ============================================================================
--- NOTE : Si des politiques existaient avant la migration de Session 2,
--- elles doivent être restaurées manuellement à partir de la sauvegarde.
--- Ce script ne restaure que l'état "sans politiques de Session 2".
+-- VÉRIFICATION POST-ROLLBACK
 -- ============================================================================
+SELECT
+    c.relname AS table_name,
+    c.relrowsecurity AS rls_enabled,
+    c.relforcerowsecurity AS force_rls
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relname IN (
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+  )
+ORDER BY c.relname;
+
+SELECT tablename, policyname, cmd
+FROM pg_policies
+WHERE schemaname = 'public'
+  AND tablename IN (
+    'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+  )
+ORDER BY tablename, policyname;

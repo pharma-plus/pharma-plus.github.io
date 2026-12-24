@@ -12,7 +12,8 @@ import '../../core/widgets/shared/app_confirm_dialog.dart';
 /// Page de gestion des utilisateurs (super-admin / admin pharmacie).
 /// CRUD complet : créer, modifier, réinitialiser mot de passe, PIN, désactiver.
 class UsersManagementPage extends StatefulWidget {
-  const UsersManagementPage({super.key});
+  final bool embedded;
+  const UsersManagementPage({super.key, this.embedded = false});
 
   @override
   State<UsersManagementPage> createState() => _UsersManagementState();
@@ -276,6 +277,40 @@ class _UsersManagementState extends State<UsersManagementPage> {
     // Seul un admin/super-admin (users:view) peut créer un utilisateur.
     final canCreate =
         auth.isSuperAdmin || auth.permissions.contains('users:view');
+    final body = _buildBody(locale);
+    if (widget.embedded) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
+            child: Row(
+              children: [
+                Text(
+                  S.t('gestion_utilisateurs', locale),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Actualiser',
+                  icon: const Icon(Icons.refresh),
+                  onPressed: _loadAll,
+                ),
+                if (canCreate)
+                  IconButton(
+                    tooltip: 'Créer un utilisateur',
+                    icon: const Icon(Icons.person_add_alt_1),
+                    onPressed: _addUser,
+                  ),
+              ],
+            ),
+          ),
+          Expanded(child: body),
+        ],
+      );
+    }
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
@@ -293,7 +328,7 @@ class _UsersManagementState extends State<UsersManagementPage> {
             ),
         ],
       ),
-      body: _buildBody(locale),
+      body: body,
     );
   }
 

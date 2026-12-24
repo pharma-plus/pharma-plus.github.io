@@ -2,6 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { decideLoginProfile } from "./login_policy.ts";
 import {
   canTransitionPharmacy,
+  computeRenewalExpiry,
   isPharmacyDeletable,
   validateDeleteConfirm,
 } from "./saas.ts";
@@ -8651,6 +8652,7 @@ Deno.serve(async (req) => {
     "superadmin/revenue-trend",
     "superadmin/top-pharmacies",
     "superadmin/recent-payments",
+    "superadmin/monitoring",
   ];
   // Also accept dashboard- prefixed paths (frontend compatibility)
   const isSuperadminPath = superadminPaths.some(
@@ -8677,49 +8679,105 @@ Deno.serve(async (req) => {
   const statsPath = path === "superadmin/stats" || path === "superadmin/dashboard-stats";
   if (statsPath && req.method === "GET") {
     try {
+      const today = new Date().toISOString().slice(0, 10);
       const [
         pharmacies,
         users,
         sales,
         revenue,
         activeLicenses,
+        expiredLicenses,
         prospects,
         tickets,
       ] = await Promise.all([
-        sb.from("pharmacies").select("status, license_type", { count: "exact" }),
+        /* Colonnes reelles de pharmacies : id, status (license_type n'existe
+           pas sur pharmacies — il provenait de l'ancien schema). */
+        sb.from("pharmacies").select("id, status"),
         sb.from("users").select("id", { count: "exact" }).eq("status", "active"),
-        sb.from("sales").select("id", { count: "exact" }),
-        sb.from("sales").select("total"),
-        sb
-          .from("pharmacies")
-          .select("license_type")
-          .eq("status", "active")
-          .not("license_type", "is", null),
+        sb.from("sales").select("id", { count: "exact" }).eq("status", "completed"),
+        sb.from("sales").select("total").eq("status", "completed"),
+        sb.from("licenses").select("id", { count: "exact" })
+          .eq("status", "active").gte("expiry_date", today),
+        sb.from("licenses").select("id", { count: "exact" })
+          .lt("expiry_date", today).in("status", ["active", "expired"]),
         sb.from("prospects").select("id", { count: "exact" }),
         sb.from("tickets").select("id", { count: "exact" }),
       ]);
 
-      const phTotal = pharmacies.count ?? 0;
-      const phActive =
-        pharmacies.data?.filter((p: any) => p.status === "active").length ?? 0;
-      const phTrial =
-        pharmacies.data?.filter((p: any) => p.license_type === "trial").length ??
-        0;
-      const rev = revenue.data?.reduce((sum: number, s: any) => sum + (s.total ?? 0), 0) ?? 0;
+      const phRows = pharmacies.data ?? [];
+      const countStatus = (s: string) =>
+        phRows.filter((p: any) => p.status === s).length;
+      const phTotal = pharmacies.count ?? phRows.length;
+      const rev = (revenue.data ?? []).reduce(
+        (sum: number, s: any) => sum + Number(s.total ?? 0),
+        0,
+      );
 
       return json({
         data: {
-          pharmacies: { total: phTotal, active: phActive, trial: phTrial },
+          pharmacies: {
+            total: phTotal,
+            active: countStatus("active"),
+            trial: countStatus("trial"),
+            suspended: countStatus("suspended"),
+            archived: countStatus("archived"),
+            deleted: countStatus("deleted"),
+          },
           users: users.count ?? 0,
           sales: sales.count ?? 0,
-          revenue: rev,
-          activeLicenses: activeLicenses.data?.length ?? 0,
+          revenue: Number(rev.toFixed(2)),
+          activeLicenses: activeLicenses.count ?? 0,
+          expiredLicenses: expiredLicenses.count ?? 0,
           prospects: prospects.count ?? 0,
           tickets: tickets.count ?? 0,
         },
       });
     } catch (e) {
       return json({ error: { code: "QUERY_FAILED", message: String(e) } }, 500);
+    }
+  }
+
+  /* Monitoring technique reel (super admin uniquement) : latence PostgREST
+     mesuree, version Edge, fraicheur des compteurs. Aucune valeur inventee. */
+  if (path === "superadmin/monitoring" && req.method === "GET") {
+    const startedAt = performance.now();
+    try {
+      const [ph, usr, sal, lic] = await Promise.all([
+        sb.from("pharmacies").select("id", { count: "exact", head: true }),
+        sb.from("users").select("id", { count: "exact", head: true }),
+        sb.from("sales").select("id", { count: "exact", head: true }),
+        sb.from("licenses").select("id", { count: "exact", head: true }),
+      ]);
+      const latency = Math.round((performance.now() - startedAt) * 100) / 100;
+      const dbOk = !ph.error && !usr.error && !sal.error && !lic.error;
+      return json({
+        data: {
+          status: dbOk ? "ok" : "degraded",
+          version: EDGE_VERSION,
+          server_time: new Date().toISOString(),
+          db_latency_ms: latency,
+          counts: {
+            pharmacies: ph.count ?? 0,
+            users: usr.count ?? 0,
+            sales: sal.count ?? 0,
+            licenses: lic.count ?? 0,
+          },
+          services: [
+            {
+              name: "Edge pharma-api",
+              status: "online",
+              response_time: `${latency} ms`,
+            },
+            {
+              name: "PostgreSQL (PostgREST)",
+              status: dbOk ? "online" : "offline",
+              response_time: `${latency} ms`,
+            },
+          ],
+        },
+      });
+    } catch (e) {
+      return json({ error: { code: "MONITORING_FAILED", message: String(e) } }, 500);
     }
   }
 
@@ -8731,13 +8789,31 @@ Deno.serve(async (req) => {
         sb.from("sales").select("id", { count: "exact" }),
         sb
           .from("sales")
-          .select("total, created_at")
+          .select("id, total, pharmacy_id, created_at")
           .order("created_at", { ascending: false })
           .limit(30),
       ]);
-      const salesList = (recentSales.data ?? []).map((s: any) => ({
+      const recentRows = recentSales.data ?? [];
+      const pids = Array.from(
+        new Set(recentRows.map((s: any) => s.pharmacy_id).filter(Boolean)),
+      );
+      let pharmacyNames = new Map<string, string>();
+      if (pids.length > 0) {
+        const phRes = await sb
+          .from("pharmacies")
+          .select("id, name")
+          .in("id", pids);
+        pharmacyNames = new Map(
+          (phRes.data ?? []).map((p: any) => [p.id, p.name]),
+        );
+      }
+      const salesList = recentRows.map((s: any) => ({
         id: s.id,
+        type: "sale",
+        subject: `Vente #${String(s.id).slice(0, 8)}`,
         total: s.total ?? 0,
+        pharmacy_id: s.pharmacy_id,
+        pharmacy_name: pharmacyNames.get(s.pharmacy_id) ?? null,
         created_at: s.created_at,
       }));
       return json({
@@ -8752,29 +8828,35 @@ Deno.serve(async (req) => {
     }
   }
 
-  // Superadmin dashboard-alerts
+  // Superadmin dashboard-alerts (donnees reelles : licences + pharmacies + stock)
   if (path === "superadmin/dashboard-alerts" && req.method === "GET") {
     try {
-      const [expiredLicenses, suspendedPharmacies, lowStock] = await Promise.all([
-        sb
-          .from("pharmacies")
-          .select("id, name, status, license_type")
-          .eq("status", "active")
-          .not("license_type", "is", null),
+      const today = new Date().toISOString().slice(0, 10);
+      const in30 = new Date(Date.now() + 30 * 86400000)
+        .toISOString().slice(0, 10);
+      const [licenses, suspended, lowStock] = await Promise.all([
+        sb.from("licenses").select("id, type, status, expiry_date, pharmacy_id"),
         sb.from("pharmacies").select("id, name, status").eq("status", "suspended"),
-        sb.from("stock_balances").select("quantity, medication_id").lte("quantity", 0),
+        sb
+          .from("stock_balances")
+          .select("quantity, medication_id")
+          .lte("quantity", 0),
       ]);
-      const expiredCount =
-        expiredLicenses.data?.filter(
-          (p: any) => p.license_type !== "active" && p.license_type !== null,
-        ).length ?? 0;
-      const suspendedCount = suspendedPharmacies.data?.length ?? 0;
-      const lowStockCount = lowStock.data?.length ?? 0;
+      const licRows = licenses.data ?? [];
+      const expired = licRows.filter((l: any) =>
+        (l.status === "expired" || l.status === "active") &&
+        typeof l.expiry_date === "string" && l.expiry_date < today
+      );
+      const expiringSoon = licRows.filter((l: any) =>
+        l.status === "active" && typeof l.expiry_date === "string" &&
+        l.expiry_date >= today && l.expiry_date <= in30
+      );
       return json({
         data: {
-          expiredLicenses: expiredCount,
-          suspendedPharmacies: suspendedCount,
-          lowStockItems: lowStockCount,
+          expiredLicenses: expired.length,
+          expiringSoon: expiringSoon.length,
+          suspendedPharmacies: suspended.data?.length ?? 0,
+          lowStockItems: lowStock.data?.length ?? 0,
         },
       });
     } catch (e) {
@@ -8785,7 +8867,11 @@ Deno.serve(async (req) => {
   // Superadmin dashboard-subscription-trend
   if (path === "superadmin/dashboard-subscription-trend" && req.method === "GET") {
     try {
-      const months = 6;
+      const qMonths = parseInt(
+        new URL(req.url).searchParams.get("months") ?? "6",
+        10,
+      );
+      const months = Math.min(24, Math.max(1, Number.isFinite(qMonths) ? qMonths : 6));
       const licenses = await sb
         .from("licenses")
         .select("type, activation_date, status, pharmacy_id");
@@ -8821,7 +8907,11 @@ Deno.serve(async (req) => {
   // Superadmin dashboard-revenue-trend
   if (path === "superadmin/dashboard-revenue-trend" && req.method === "GET") {
     try {
-      const months = 6;
+      const qMonths = parseInt(
+        new URL(req.url).searchParams.get("months") ?? "6",
+        10,
+      );
+      const months = Math.min(24, Math.max(1, Number.isFinite(qMonths) ? qMonths : 6));
       const sales = await sb
         .from("sales")
         .select("total, created_at")
@@ -8862,7 +8952,11 @@ Deno.serve(async (req) => {
   // Superadmin dashboard-top-pharmacies
   if (path === "superadmin/dashboard-top-pharmacies" && req.method === "GET") {
     try {
-      const limit = 8;
+      const qLimit = parseInt(
+        new URL(req.url).searchParams.get("limit") ?? "8",
+        10,
+      );
+      const limit = Math.min(50, Math.max(1, Number.isFinite(qLimit) ? qLimit : 8));
       const sales = await sb
         .from("sales")
         .select("total, pharmacy_id, created_at")
@@ -8875,25 +8969,28 @@ Deno.serve(async (req) => {
         if (!pharmacyRevenue.has(pid)) {
           pharmacyRevenue.set(pid, { name: pid, total: 0 });
         }
-        pharmacyRevenue.get(pid)!.total += s.total ?? 0;
+        pharmacyRevenue.get(pid)!.total += Number(s.total ?? 0);
       }
-      // Enrich with pharmacy names
+      // Enrich with pharmacy names + city
       const pharmacyIds = Array.from(pharmacyRevenue.keys());
-      let pharmacyNames = new Map<string, string>();
+      let pharmacyInfo = new Map<string, any>();
       if (pharmacyIds.length > 0) {
         const phRes = await sb
           .from("pharmacies")
-          .select("id, name")
+          .select("id, name, city")
           .in("id", pharmacyIds);
-        pharmacyNames = new Map(
-          (phRes.data ?? []).map((p: any) => [p.id, p.name]),
+        pharmacyInfo = new Map(
+          (phRes.data ?? []).map((p: any) => [p.id, p]),
         );
       }
       const top = Array.from(pharmacyRevenue.entries())
         .map(([id, info]) => ({
           pharmacy_id: id,
-          pharmacy_name: pharmacyNames.get(id) ?? id,
-          revenue: info.total,
+          pharmacy_name: pharmacyInfo.get(id)?.name ?? id,
+          name: pharmacyInfo.get(id)?.name ?? id,
+          city: pharmacyInfo.get(id)?.city ?? null,
+          revenue: Number(info.total.toFixed(2)),
+          total_revenue: Number(info.total.toFixed(2)),
         }))
         .sort((a, b) => b.revenue - a.revenue)
         .slice(0, limit);
@@ -8906,19 +9003,38 @@ Deno.serve(async (req) => {
   // Superadmin dashboard-recent-payments
   if (path === "superadmin/dashboard-recent-payments" && req.method === "GET") {
     try {
-      const limit = 10;
+      const qLimit = parseInt(
+        new URL(req.url).searchParams.get("limit") ?? "10",
+        10,
+      );
+      const limit = Math.min(50, Math.max(1, Number.isFinite(qLimit) ? qLimit : 10));
       const sales = await sb
         .from("sales")
         .select("id, total, payment_method, created_at, pharmacy_id")
         .eq("status", "completed")
         .order("created_at", { ascending: false })
         .limit(limit);
-      const payments = (sales.data ?? []).map((s: any) => ({
+      const rows = sales.data ?? [];
+      const pids = Array.from(
+        new Set(rows.map((s: any) => s.pharmacy_id).filter(Boolean)),
+      );
+      let names = new Map<string, string>();
+      if (pids.length > 0) {
+        const phRes = await sb
+          .from("pharmacies")
+          .select("id, name")
+          .in("id", pids);
+        names = new Map((phRes.data ?? []).map((p: any) => [p.id, p.name]));
+      }
+      const payments = rows.map((s: any) => ({
         id: s.id,
+        type: "sale",
+        total: s.total ?? 0,
         amount: s.total ?? 0,
-        method: s.payment_method ?? 'cash',
+        method: s.payment_method ?? "cash",
         created_at: s.created_at,
         pharmacy_id: s.pharmacy_id,
+        pharmacy_name: names.get(s.pharmacy_id) ?? null,
       }));
       return json({ data: { recent_payments: payments } });
     } catch (e) {
@@ -9530,14 +9646,84 @@ Deno.serve(async (req) => {
     }
     if (req.method === "POST") {
       try {
-        const body = await req.json().catch(() => ({}));
+        const body = (await req.json().catch(() => ({}))) as any;
+        const pharmacyId = String(
+          body?.pharmacy_id ?? body?.pharmacyId ?? "",
+        ).trim();
+        if (!pharmacyId) {
+          return json(
+            { error: { code: "VALIDATION", message: "pharmacy_id requis" } },
+            400,
+          );
+        }
+        const allowedTypes = [
+          "trial",
+          "standard",
+          "professional",
+          "enterprise",
+          "silver",
+          "gold",
+        ];
+        const type = String(body?.type ?? "trial").trim().toLowerCase();
+        if (!allowedTypes.includes(type)) {
+          return json(
+            { error: { code: "VALIDATION", message: "Type de licence invalide" } },
+            400,
+          );
+        }
+        const billingCycle =
+          String(body?.billing_cycle ?? "monthly") === "annual"
+            ? "annual"
+            : "monthly";
+        const rawDays = Number(body?.duration_days ?? (billingCycle === "annual" ? 365 : 30));
+        const days =
+          Number.isInteger(rawDays) && rawDays > 0 && rawDays <= 3660
+            ? rawDays
+            : billingCycle === "annual"
+              ? 365
+              : 30;
+        const rawExpiry =
+          typeof body?.expiry_date === "string"
+            ? body.expiry_date.trim().slice(0, 10)
+            : "";
+        const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExpiry)
+          ? rawExpiry
+          : computeRenewalExpiry(null, days);
+        const allowedStatuses = ["active", "suspended", "expired", "cancelled"];
+        const status = allowedStatuses.includes(String(body?.status ?? "active"))
+          ? String(body.status ?? "active")
+          : "active";
+        const row: Record<string, unknown> = {
+          pharmacy_id: pharmacyId,
+          type,
+          status,
+          billing_cycle: billingCycle,
+          expiry_date: expiryDate,
+          modules:
+            body?.modules && typeof body.modules === "object" ? body.modules : {},
+        };
+        const maxUsers = Number(body?.max_users);
+        if (Number.isInteger(maxUsers) && maxUsers > 0) row.max_users = maxUsers;
+        const maxBranches = Number(body?.max_branches);
+        if (Number.isInteger(maxBranches) && maxBranches > 0) {
+          row.max_branches = maxBranches;
+        }
         const { data, error } = await sb
           .from("licenses")
-          .insert(body)
+          .insert(row)
           .select()
           .single();
         if (error) throw error;
-        return json({ data });
+        await _logAction(sb, pharmacyId, {
+          action: "license_create",
+          module: "licenses",
+          entityId: data?.id ?? null,
+          entity: "license",
+          performedBy: saLic.userId,
+          newValues: { type, billing_cycle: billingCycle, expiry_date: expiryDate },
+          req,
+        });
+        return json({ data }, 201);
       } catch (e) {
         return json(
           { error: { code: "INSERT_FAILED", message: String(e) } },
@@ -9624,15 +9810,43 @@ Deno.serve(async (req) => {
     const parts = path.split("/");
     const licenseId = parts[parts.length - 2];
     try {
+      const body = (await req.json().catch(() => ({}))) as any;
+      const days = Number(body?.days ?? 30);
+      if (!Number.isInteger(days) || days <= 0 || days > 3660) {
+        return json(
+          {
+            error: {
+              code: "VALIDATION",
+              message: "Durée de renouvellement invalide (1 à 3660 jours)",
+            },
+          },
+          400,
+        );
+      }
       const { data: prevRenew } = await sb
         .from("licenses")
         .select("id, pharmacy_id, status, expiry_date")
         .eq("id", licenseId)
         .maybeSingle();
+      if (!prevRenew) {
+        return json(
+          { error: { code: "NOT_FOUND", message: "Licence introuvable" } },
+          404,
+        );
+      }
       const renewedAt = new Date().toISOString();
+      const currentExpiry =
+        typeof prevRenew.expiry_date === "string"
+          ? prevRenew.expiry_date.slice(0, 10)
+          : null;
+      const newExpiry = computeRenewalExpiry(currentExpiry, days);
       const { data, error } = await sb
         .from("licenses")
-        .update({ status: "active", renewed_at: renewedAt })
+        .update({
+          status: "active",
+          renewed_at: renewedAt,
+          expiry_date: newExpiry,
+        })
         .eq("id", licenseId)
         .select()
         .single();
@@ -9649,7 +9863,12 @@ Deno.serve(async (req) => {
           oldValues: prevRenew
             ? { status: prevRenew.status, expiry_date: prevRenew.expiry_date }
             : null,
-          newValues: { status: "active", renewed_at: renewedAt },
+          newValues: {
+            status: "active",
+            renewed_at: renewedAt,
+            expiry_date: newExpiry,
+            days,
+          },
           req,
         },
       );
