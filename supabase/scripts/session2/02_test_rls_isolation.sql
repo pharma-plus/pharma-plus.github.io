@@ -806,6 +806,199 @@ BEGIN
   RAISE NOTICE 'T11 PASS: Super Admin accede legitimement a tous les perimetres';
 END $$;
 
+
+-- ----------------------------------------------------------------------------
+-- T12 ? Anonyme / sans JWT : aucun acc?s aux tables prot?g?es
+-- ----------------------------------------------------------------------------
+RESET ROLE;
+DO $$
+DECLARE
+  v_count integer;
+  v_denied boolean;
+BEGIN
+  PERFORM set_config('request.jwt.claims', NULL, true);
+  PERFORM set_config('request.jwt.claim.sub', NULL, true);
+  PERFORM set_config('request.jwt.claim.email', NULL, true);
+  EXECUTE 'SET LOCAL ROLE anon';
+
+  v_denied := false;
+  BEGIN
+    EXECUTE 'SELECT count(*) FROM public.users' INTO v_count;
+  EXCEPTION WHEN OTHERS THEN
+    v_denied := true;
+  END;
+  IF NOT v_denied THEN
+    RAISE EXCEPTION 'T12 FAIL: anon a pu lire public.users (% lignes)', v_count;
+  END IF;
+
+  v_denied := false;
+  BEGIN
+    EXECUTE 'SELECT count(*) FROM public.user_sessions' INTO v_count;
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'T12 FAIL: anon a pu lire public.user_sessions'; END IF;
+
+  v_denied := false;
+  BEGIN
+    EXECUTE 'SELECT count(*) FROM public.audit_logs' INTO v_count;
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'T12 FAIL: anon a pu lire public.audit_logs'; END IF;
+
+  v_denied := false;
+  BEGIN
+    EXECUTE 'SELECT count(*) FROM public.roles' INTO v_count;
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'T12 FAIL: anon a pu lire public.roles'; END IF;
+
+  v_denied := false;
+  BEGIN
+    EXECUTE 'SELECT count(*) FROM public.role_permissions' INTO v_count;
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'T12 FAIL: anon a pu lire public.role_permissions'; END IF;
+
+  RAISE NOTICE 'T12 PASS: role anon refuse sur les 5 tables';
+END $$;
+
+RESET ROLE;
+SET LOCAL ROLE authenticated;
+
+-- ----------------------------------------------------------------------------
+-- T13 ? Authenticated sans JWT / claims vides : identit? absente => aucun acc?s
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_count integer;
+  v_denied boolean;
+BEGIN
+  PERFORM set_config('request.jwt.claims', '{}'::text, true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.email', '', true);
+
+  IF public.fn_current_app_user_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'T13 FAIL: identite resolue sans claims';
+  END IF;
+
+  SELECT count(*) INTO v_count FROM public.users;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'T13 FAIL: users visibles sans JWT (% )', v_count; END IF;
+  SELECT count(*) INTO v_count FROM public.user_sessions;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'T13 FAIL: sessions visibles sans JWT'; END IF;
+  SELECT count(*) INTO v_count FROM public.audit_logs;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'T13 FAIL: audit_logs visibles sans JWT'; END IF;
+  SELECT count(*) INTO v_count FROM public.roles;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'T13 FAIL: roles visibles sans JWT'; END IF;
+  SELECT count(*) INTO v_count FROM public.role_permissions;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'T13 FAIL: role_permissions visibles sans JWT'; END IF;
+
+  v_denied := false;
+  BEGIN
+    INSERT INTO public.audit_logs (pharmacy_id, user_id, action, module, entity)
+    VALUES (current_setting('s2test.pharm_a')::uuid, current_setting('s2test.user_a')::uuid, 'x', 's2test', 'x');
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN RAISE EXCEPTION 'T13 FAIL: insert audit_logs sans JWT autorise'; END IF;
+
+  RAISE NOTICE 'T13 PASS: authenticated sans JWT refuse';
+END $$;
+
+-- ----------------------------------------------------------------------------
+-- T14 ? Utilisateur ordinaire : DELETE inter-pharmacie et changement de role refuses
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_user_b uuid := current_setting('s2test.user_b')::uuid;
+  v_role_admin uuid := current_setting('s2test.role_admin')::uuid;
+  v_rows integer;
+  v_denied boolean;
+BEGIN
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', current_setting('s2test.user_a_sub'),
+                      'email', current_setting('s2test.user_a_email'),
+                      'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
+
+  DELETE FROM public.users WHERE id = v_user_b;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'T14 FAIL: user ordinaire a supprime un user B (% lignes)', v_rows; END IF;
+
+  v_denied := false;
+  BEGIN
+    UPDATE public.users SET role_id = v_role_admin WHERE id = current_setting('s2test.user_a')::uuid;
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN
+    IF (SELECT role_id FROM public.users WHERE id = current_setting('s2test.user_a')::uuid) = v_role_admin THEN
+      RAISE EXCEPTION 'T14 FAIL: user ordinaire a change son role';
+    END IF;
+  END IF;
+
+  RAISE NOTICE 'T14 PASS: user ordinaire ne peut pas supprimer B ni changer son role';
+END $$;
+
+-- ----------------------------------------------------------------------------
+-- T15 ? Admin pharmacie A : DELETE inter-pharmacie et changement pharmacy_id refuses
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_user_b uuid := current_setting('s2test.user_b')::uuid;
+  v_user_a uuid := current_setting('s2test.user_a')::uuid;
+  v_pharm_b uuid := current_setting('s2test.pharm_b')::uuid;
+  v_rows integer;
+  v_denied boolean;
+BEGIN
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', current_setting('s2test.admin_a'),
+                      'email', current_setting('s2test.admin_a_email'),
+                      'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
+
+  DELETE FROM public.users WHERE id = v_user_b;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'T15 FAIL: admin A a supprime un user B (% lignes)', v_rows; END IF;
+
+  v_denied := false;
+  BEGIN
+    UPDATE public.users SET pharmacy_id = v_pharm_b WHERE id = v_user_a;
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN
+    IF (SELECT pharmacy_id FROM public.users WHERE id = v_user_a) = v_pharm_b THEN
+      RAISE EXCEPTION 'T15 FAIL: admin A a change pharmacy_id d un user A';
+    END IF;
+  END IF;
+
+  DELETE FROM public.users WHERE id = current_setting('s2test.admin_a')::uuid;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 0 THEN RAISE EXCEPTION 'T15 FAIL: admin A a pu se supprimer'; END IF;
+
+  RAISE NOTICE 'T15 PASS: admin A ne peut pas supprimer hors perimetre ni changer pharmacy_id';
+END $$;
+
+-- ----------------------------------------------------------------------------
+-- T16 ? Contr?le branch_id : branche hors pharmacie refus?e
+-- ----------------------------------------------------------------------------
+DO $$
+DECLARE
+  v_denied boolean;
+BEGIN
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', current_setting('s2test.admin_a'),
+                      'email', current_setting('s2test.admin_a_email'),
+                      'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
+
+  v_denied := false;
+  BEGIN
+    INSERT INTO public.users
+      (pharmacy_id, role_id, first_name, last_name, email, password_hash, status, is_super_admin, branch_id)
+    VALUES
+      (current_setting('s2test.pharm_a')::uuid,
+       current_setting('s2test.role_employee')::uuid,
+       'BadBranch', 'Test',
+       's2test-badbranch-' || replace(gen_random_uuid()::text, '-', '') || '@example.invalid',
+       'x', 'active', false, gen_random_uuid());
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN
+    RAISE EXCEPTION 'T16 FAIL: branch_id invalide/hors pharmacie accepte';
+  END IF;
+
+  RAISE NOTICE 'T16 PASS: branch_id hors pharmacie refuse';
+END $$;
 -- ============================================================================
 -- FIN DES TESTS — ANNULATION INTÉGRALE DES FIXTURES
 -- ============================================================================

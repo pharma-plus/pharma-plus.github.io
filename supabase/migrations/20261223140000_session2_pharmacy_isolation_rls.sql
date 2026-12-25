@@ -298,6 +298,24 @@ AS $$
   );
 $$;
 
+CREATE OR REPLACE FUNCTION public.fn_branch_belongs_to_pharmacy(
+  p_branch_id uuid,
+  p_pharmacy_id uuid
+)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+      FROM public.branches b
+     WHERE b.id = p_branch_id
+       AND b.pharmacy_id = p_pharmacy_id
+  );
+$$;
+
 --############################################################################
 -- NE PAS UTILISER NEW/OLD DANS UNE POLITIQUE RLS : la protection des champs
 -- sensibles est portée par les triggers ci-dessous.
@@ -408,6 +426,20 @@ BEGIN
         RAISE EXCEPTION 'Session2 RLS : modification de champ sensible interdite'
           USING ERRCODE = '42501';
       END IF;
+    END IF;
+  END IF;
+
+  -- Contr?le branch_id : la succursale doit appartenir ? la m?me pharmacie.
+  IF NEW.branch_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.branch_id IS DISTINCT FROM OLD.branch_id) THEN
+    IF NOT EXISTS (
+      SELECT 1
+        FROM public.branches b
+       WHERE b.id = NEW.branch_id
+         AND b.pharmacy_id = NEW.pharmacy_id
+    ) THEN
+      RAISE EXCEPTION 'Session2 RLS : branch_id hors pharmacie cible'
+        USING ERRCODE = '42501';
     END IF;
   END IF;
 
@@ -866,7 +898,7 @@ CREATE TRIGGER trg_s2_guard_roles_write
 -- 9. Privilèges tables et fonctions (moindre privilège)
 -- ----------------------------------------------------------------------------
 REVOKE ALL ON TABLE public.users, public.user_sessions, public.audit_logs,
-  public.roles, public.role_permissions FROM PUBLIC, anon;
+  public.roles, public.role_permissions FROM PUBLIC, anon, authenticated;
 
 -- Journal d'audit strictement append-only pour les utilisateurs applicatifs.
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs
@@ -878,12 +910,36 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   TO authenticated;
 GRANT SELECT, INSERT ON TABLE public.audit_logs TO authenticated;
 
-DO $$
+DO $
+DECLARE
+  v_seq regclass;
+  v_tbl regclass;
 BEGIN
-  IF to_regclass('public.audit_logs_id_seq') IS NOT NULL THEN
-    GRANT USAGE, SELECT ON SEQUENCE public.audit_logs_id_seq TO authenticated;
-  END IF;
-END $$;
+  FOR v_tbl IN
+    SELECT c.oid::regclass
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public'
+       AND c.relname IN (
+         'users', 'user_sessions', 'audit_logs', 'roles', 'role_permissions'
+       )
+  LOOP
+    FOR v_seq IN
+      SELECT s.objid::regclass
+        FROM pg_depend d
+        JOIN pg_class s ON s.oid = d.objid
+       WHERE d.refobjid = v_tbl
+         AND d.deptype IN ('a', 'i')
+         AND s.relkind = 'S'
+    LOOP
+      EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, anon, authenticated', v_seq);
+      EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO authenticated', v_seq);
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        EXECUTE format('GRANT USAGE, SELECT, UPDATE ON SEQUENCE %s TO service_role', v_seq);
+      END IF;
+    END LOOP;
+  END LOOP;
+END $;
 
 -- Le serveur Edge (service_role) doit conserver ses accès malgré le REVOKE
 -- PUBLIC/anon : la RLS ne s'applique pas à service_role (BYPASSRLS).
@@ -907,6 +963,7 @@ REVOKE ALL ON FUNCTION public.fn_current_user_pharmacy_id() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.fn_current_user_is_pharmacy_admin() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.fn_role_in_current_scope(uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.fn_role_editable_by_current_user(uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_branch_belongs_to_pharmacy(uuid, uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.fn_guard_users_sensitive_write() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.fn_guard_roles_write() FROM PUBLIC, anon, authenticated;
 
@@ -916,6 +973,7 @@ GRANT EXECUTE ON FUNCTION public.fn_current_user_pharmacy_id() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_current_user_is_pharmacy_admin() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_role_in_current_scope(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_role_editable_by_current_user(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_branch_belongs_to_pharmacy(uuid, uuid) TO authenticated;
 
 COMMIT;
 

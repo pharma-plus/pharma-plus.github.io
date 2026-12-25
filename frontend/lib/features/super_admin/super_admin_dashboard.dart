@@ -56,8 +56,7 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
     try {
       final results = await Future.wait([
         ApiClient.instance.get('/superadmin/dashboard-stats'),
-        ApiClient.instance
-            .get('/superadmin/dashboard-alerts'),
+        ApiClient.instance.get('/superadmin/dashboard-alerts'),
         ApiClient.instance
             .get('/superadmin/dashboard-activity', query: {'limit': 30}),
         ApiClient.instance.get('/superadmin/dashboard-subscription-trend',
@@ -112,10 +111,7 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
     dynamic d = r.data;
     if (d is Map && d[key] is List) d = d[key];
     if (d is! List) return [];
-    return d
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
+    return d.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
   }
 
   bool _inPeriod(dynamic date, int days) {
@@ -126,7 +122,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const SaLoading(label: 'Chargement du tableau de bord…');
+    if (_loading)
+      return const SaLoading(label: 'Chargement du tableau de bord…');
     if (_error != null) return SaErrorView(message: _error!, onRetry: _load);
 
     final p = _stats?['pharmacies'] as Map? ?? const {};
@@ -180,7 +177,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
                     height: 244,
                     child: Row(
                       children: [
-                        Expanded(child: _chartCard(
+                        Expanded(
+                            child: _chartCard(
                           title: 'Nouvelles licences',
                           subtitle: '${period.label} · mois par mois',
                           child: _MonthlyBars(
@@ -191,7 +189,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
                           ),
                         )),
                         const SizedBox(width: 14),
-                        Expanded(child: _chartCard(
+                        Expanded(
+                            child: _chartCard(
                           title: 'Évolution du chiffre d’affaires',
                           subtitle: '${period.label} · ventes clôturées',
                           child: _MonthlyBars(
@@ -440,9 +439,30 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
       icon: it.$3,
       accent: it.$4,
       caption: it.$5,
-      onTap: i == 0 || i == 1 || i == 2 || i == 3
-          ? () => SuperAdminNavScope.navigate(context, 'pharmacies')
-          : null,
+      onTap: () {
+        switch (i) {
+          case 0:
+          case 1:
+          case 2:
+            SuperAdminNavScope.navigate(context, 'pharmacies');
+            break;
+          case 3:
+            SuperAdminNavScope.navigate(context, 'subscriptions');
+            break;
+          case 4:
+            SuperAdminNavScope.navigate(context, 'users');
+            break;
+          case 5:
+          case 6:
+            SuperAdminNavScope.navigate(context, 'crm');
+            break;
+          case 7:
+          case 8:
+          case 9:
+            SuperAdminNavScope.navigate(context, 'reports');
+            break;
+        }
+      },
     );
   }
 
@@ -477,7 +497,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
             title: 'Pharmacies les plus actives',
             subtitle: 'Classement par chiffre d’affaires (ventes clôturées)',
             trailing: TextButton(
-              onPressed: () => SuperAdminNavScope.navigate(context, 'pharmacies'),
+              onPressed: () =>
+                  SuperAdminNavScope.navigate(context, 'pharmacies'),
               child: const Text(
                 'Voir toutes',
                 style: TextStyle(color: SaColors.gold, fontSize: 12),
@@ -491,7 +512,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
               child: SaEmptyState(
                 icon: Icons.local_pharmacy_outlined,
                 title: 'Aucune vente enregistrée',
-                message: 'Le classement apparaîtra dès la première vente clôturée.',
+                message:
+                    'Le classement apparaîtra dès la première vente clôturée.',
               ),
             )
           else
@@ -515,7 +537,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
                       child: Text(
                         '$idx',
                         style: TextStyle(
-                          color: idx == 1 ? SaColors.goldSoft : SaColors.textSoft,
+                          color:
+                              idx == 1 ? SaColors.goldSoft : SaColors.textSoft,
                           fontSize: 11,
                           fontWeight: FontWeight.w900,
                         ),
@@ -629,13 +652,14 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
     );
   }
 
-  Widget _alertRow(IconData icon, Color color, String label, String value,
-      bool active) {
+  Widget _alertRow(
+      IconData icon, Color color, String label, String value, bool active) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         children: [
-          SaIconBadge(icon: icon, color: active ? color : SaColors.textMuted, size: 30),
+          SaIconBadge(
+              icon: icon, color: active ? color : SaColors.textMuted, size: 30),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
@@ -656,7 +680,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
     );
   }
 
-  Widget _activitySection(BuildContext context, List<Map<String, dynamic>> rows) {
+  Widget _activitySection(
+      BuildContext context, List<Map<String, dynamic>> rows) {
     return SaCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -727,7 +752,8 @@ class _SuperAdminDashboardPageState extends State<SuperAdminDashboardPage> {
     );
   }
 
-  Widget _paymentsSection(BuildContext context, List<Map<String, dynamic>> rows) {
+  Widget _paymentsSection(
+      BuildContext context, List<Map<String, dynamic>> rows) {
     return SaCard(
       padding: const EdgeInsets.all(16),
       child: Column(

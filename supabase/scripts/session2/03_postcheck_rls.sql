@@ -109,6 +109,7 @@ WHERE n.nspname = 'public'
     'fn_current_user_is_pharmacy_admin',
     'fn_role_in_current_scope',
     'fn_role_editable_by_current_user',
+    'fn_branch_belongs_to_pharmacy',
     'fn_guard_users_sensitive_write',
     'fn_guard_roles_write'
   )

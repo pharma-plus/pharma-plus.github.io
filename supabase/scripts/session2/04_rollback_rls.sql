@@ -51,6 +51,7 @@ DROP POLICY IF EXISTS s2_role_permissions_delete ON public.role_permissions;
 -- 3. Fonctions Session 2 (signatures exactes, sans CASCADE)
 DROP FUNCTION IF EXISTS public.fn_guard_users_sensitive_write();
 DROP FUNCTION IF EXISTS public.fn_guard_roles_write();
+DROP FUNCTION IF EXISTS public.fn_branch_belongs_to_pharmacy(uuid, uuid);
 DROP FUNCTION IF EXISTS public.fn_role_editable_by_current_user(uuid);
 DROP FUNCTION IF EXISTS public.fn_role_in_current_scope(uuid);
 DROP FUNCTION IF EXISTS public.fn_current_user_is_pharmacy_admin();
