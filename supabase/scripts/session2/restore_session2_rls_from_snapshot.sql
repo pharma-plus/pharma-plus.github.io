@@ -1,0 +1,18 @@
+-- ============================================================================
+-- SESSION 2 ? RESTAURATION DEPUIS SNAPSHOT (? CONSTRUIRE APR?S SNAPSHOT R?EL)
+-- ============================================================================
+-- Ce fichier est un GABARIT. Il ne restaure rien automatiquement.
+-- Proc?dure obligatoire:
+-- 1) Ex?cuter snapshot_session2_rls.sql AVANT migration sur la cible r?elle.
+-- 2) Archiver la sortie compl?te.
+-- 3) G?n?rer un script de restauration explicite ? partir du snapshot r?el:
+--    - recr?er les policies exactes (noms, roles, USING/WITH CHECK)
+--    - recr?er fonctions/triggers exacts (d?finitions compl?tes)
+--    - r?appliquer ACL tables/colonnes/s?quences/fonctions exactes
+-- 4) Tester la restauration sur base isol?e avant usage.
+-- 5) Ne jamais d?sactiver RLS.
+--
+-- Rollback d'urgence s?par? (deny-by-default, NON restauration ?tat initial):
+--   supabase/scripts/session2/rollback_session2_rls.sql
+-- ============================================================================
+SELECT 'GABARIT: g?n?rer la restauration depuis snapshot r?el avant ex?cution' AS notice;

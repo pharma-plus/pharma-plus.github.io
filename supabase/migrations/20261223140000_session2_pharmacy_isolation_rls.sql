@@ -472,6 +472,58 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.fn_guard_user_sessions_write()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_actor_id uuid;
+BEGIN
+  IF current_user NOT IN ('authenticated', 'anon') THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  v_actor_id := public.fn_current_app_user_id();
+  IF v_actor_id IS NULL THEN
+    RAISE EXCEPTION 'Session2 RLS : identite applicative absente ou inactive' USING ERRCODE = '42501';
+  END IF;
+  IF public.fn_current_user_is_super_admin() THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    RAISE EXCEPTION 'Session2 RLS : creation de session reservee au serveur' USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.user_id IS DISTINCT FROM v_actor_id AND NOT public.fn_current_user_is_pharmacy_admin() THEN
+      RAISE EXCEPTION 'Session2 RLS : modification de session interdite' USING ERRCODE = '42501';
+    END IF;
+    IF OLD.pharmacy_id IS DISTINCT FROM public.fn_current_user_pharmacy_id() THEN
+      RAISE EXCEPTION 'Session2 RLS : session hors perimetre' USING ERRCODE = '42501';
+    END IF;
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.user_id IS DISTINCT FROM OLD.user_id OR NEW.pharmacy_id IS DISTINCT FROM OLD.pharmacy_id
+       OR NEW.access_token_hash IS DISTINCT FROM OLD.access_token_hash OR NEW.refresh_token_hash IS DISTINCT FROM OLD.refresh_token_hash
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at OR NEW.expires_at IS DISTINCT FROM OLD.expires_at
+       OR NEW.ip_address IS DISTINCT FROM OLD.ip_address OR NEW.user_agent IS DISTINCT FROM OLD.user_agent
+       OR NEW.device_name IS DISTINCT FROM OLD.device_name OR NEW.device_type IS DISTINCT FROM OLD.device_type THEN
+      RAISE EXCEPTION 'Session2 RLS : modification de champ session sensible interdite' USING ERRCODE = '42501';
+    END IF;
+    IF OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
+      RAISE EXCEPTION 'Session2 RLS : reactivation de session interdite' USING ERRCODE = '42501';
+    END IF;
+    IF NEW.revoked_at IS DISTINCT FROM OLD.revoked_at AND NOT (OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'Session2 RLS : transition revoked_at invalide' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'Session2 RLS : suppression de session reservee au serveur' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.fn_guard_roles_write()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -548,6 +600,85 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
+  RETURN NEW;
+END;
+$$;
+
+
+CREATE OR REPLACE FUNCTION public.fn_permission_is_delegable(p_permission_code text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.permissions p
+     WHERE p.code = p_permission_code
+       AND pg_catalog.lower(coalesce(p.module, '')) NOT IN ('superadmin', 'saas', 'platform', 'billing', 'subscription', 'subscriptions')
+       AND pg_catalog.lower(p.code) NOT LIKE 'superadmin.%'
+       AND pg_catalog.lower(p.code) NOT LIKE 'saas.%'
+       AND pg_catalog.lower(p.code) NOT LIKE 'platform.%'
+       AND pg_catalog.lower(p.code) NOT LIKE 'billing.%'
+       AND pg_catalog.lower(p.code) NOT LIKE 'subscription.%'
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_actor_has_permission(p_permission_code text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT CASE
+    WHEN public.fn_current_user_is_super_admin() THEN EXISTS (SELECT 1 FROM public.permissions p WHERE p.code = p_permission_code)
+    ELSE EXISTS (
+      SELECT 1 FROM public.users u
+      JOIN public.role_permissions rp ON rp.role_id = u.role_id
+      WHERE u.id = public.fn_current_app_user_id() AND rp.permission_code = p_permission_code
+    )
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_guard_role_permissions_write()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+DECLARE
+  v_actor_id uuid;
+  v_target_role_id uuid;
+  v_target_permission text;
+BEGIN
+  IF current_user NOT IN ('authenticated', 'anon') THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  v_actor_id := public.fn_current_app_user_id();
+  IF v_actor_id IS NULL THEN
+    RAISE EXCEPTION 'Session2 RLS : identite applicative absente ou inactive' USING ERRCODE = '42501';
+  END IF;
+  IF public.fn_current_user_is_super_admin() THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  v_target_role_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.role_id ELSE NEW.role_id END;
+  v_target_permission := CASE WHEN TG_OP = 'DELETE' THEN OLD.permission_code ELSE NEW.permission_code END;
+  IF NOT public.fn_current_user_is_pharmacy_admin() THEN
+    RAISE EXCEPTION 'Session2 RLS : gestion des permissions reservee au pharmacien administrateur' USING ERRCODE = '42501';
+  END IF;
+  IF NOT public.fn_role_editable_by_current_user(v_target_role_id) THEN
+    RAISE EXCEPTION 'Session2 RLS : role cible hors perimetre ou systeme' USING ERRCODE = '42501';
+  END IF;
+  IF NOT public.fn_permission_is_delegable(v_target_permission) THEN
+    RAISE EXCEPTION 'Session2 RLS : permission non delegable aux roles pharmacie (%)', v_target_permission USING ERRCODE = '42501';
+  END IF;
+  IF NOT public.fn_actor_has_permission(v_target_permission) THEN
+    RAISE EXCEPTION 'Session2 RLS : permission non detenue par l''acteur (%)', v_target_permission USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
 END;
 $$;
@@ -888,6 +1019,18 @@ CREATE TRIGGER trg_s2_guard_users_sensitive_write
   FOR EACH ROW
   EXECUTE FUNCTION public.fn_guard_users_sensitive_write();
 
+DROP TRIGGER IF EXISTS trg_s2_guard_user_sessions_write ON public.user_sessions;
+CREATE TRIGGER trg_s2_guard_user_sessions_write
+  BEFORE INSERT OR UPDATE OR DELETE ON public.user_sessions
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_guard_user_sessions_write();
+
+DROP TRIGGER IF EXISTS trg_s2_guard_role_permissions_write ON public.role_permissions;
+CREATE TRIGGER trg_s2_guard_role_permissions_write
+  BEFORE INSERT OR UPDATE OR DELETE ON public.role_permissions
+  FOR EACH ROW
+  EXECUTE FUNCTION public.fn_guard_role_permissions_write();
+
 DROP TRIGGER IF EXISTS trg_s2_guard_roles_write ON public.roles;
 CREATE TRIGGER trg_s2_guard_roles_write
   BEFORE INSERT OR UPDATE OR DELETE ON public.roles
@@ -905,12 +1048,24 @@ REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs
   FROM authenticated;
 
 -- Privilèges explicites pour authenticated (RLS reste le filtre).
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-  public.users, public.user_sessions, public.roles, public.role_permissions
-  TO authenticated;
+GRANT SELECT (
+  id, pharmacy_id, branch_id, role_id, first_name, last_name, email, phone,
+  photo_url, status, must_change_password, two_factor_enabled,
+  failed_attempts, locked_until, last_login_at, is_super_admin,
+  created_at, updated_at, revision
+) ON TABLE public.users TO authenticated;
+GRANT INSERT, UPDATE, DELETE ON TABLE public.users TO authenticated;
+GRANT SELECT (
+  id, user_id, pharmacy_id, device_name, device_type, ip_address, user_agent,
+  created_at, expires_at, revoked_at, last_used_at
+) ON TABLE public.user_sessions TO authenticated;
+GRANT INSERT, UPDATE, DELETE ON TABLE public.user_sessions TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.roles, public.role_permissions TO authenticated;
 GRANT SELECT, INSERT ON TABLE public.audit_logs TO authenticated;
+REVOKE SELECT (password_hash, pin_hash, two_factor_secret) ON TABLE public.users FROM PUBLIC, anon, authenticated;
+REVOKE SELECT (access_token_hash, refresh_token_hash) ON TABLE public.user_sessions FROM PUBLIC, anon, authenticated;
 
-DO $
+DO $$
 DECLARE
   v_seq regclass;
   v_tbl regclass;
@@ -925,7 +1080,7 @@ BEGIN
        )
   LOOP
     FOR v_seq IN
-      SELECT s.objid::regclass
+      SELECT s.oid::regclass
         FROM pg_depend d
         JOIN pg_class s ON s.oid = d.objid
        WHERE d.refobjid = v_tbl
@@ -939,7 +1094,7 @@ BEGIN
       END IF;
     END LOOP;
   END LOOP;
-END $;
+END $$;
 
 -- Le serveur Edge (service_role) doit conserver ses accès malgré le REVOKE
 -- PUBLIC/anon : la RLS ne s'applique pas à service_role (BYPASSRLS).
@@ -964,8 +1119,12 @@ REVOKE ALL ON FUNCTION public.fn_current_user_is_pharmacy_admin() FROM PUBLIC, a
 REVOKE ALL ON FUNCTION public.fn_role_in_current_scope(uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.fn_role_editable_by_current_user(uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.fn_branch_belongs_to_pharmacy(uuid, uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_permission_is_delegable(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.fn_actor_has_permission(text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.fn_guard_users_sensitive_write() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_guard_user_sessions_write() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.fn_guard_roles_write() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.fn_guard_role_permissions_write() FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.fn_current_app_user_id() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_current_user_is_super_admin() TO authenticated;
@@ -974,6 +1133,8 @@ GRANT EXECUTE ON FUNCTION public.fn_current_user_is_pharmacy_admin() TO authenti
 GRANT EXECUTE ON FUNCTION public.fn_role_in_current_scope(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_role_editable_by_current_user(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_branch_belongs_to_pharmacy(uuid, uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_permission_is_delegable(text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.fn_actor_has_permission(text) TO authenticated;
 
 COMMIT;
 

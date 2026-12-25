@@ -220,7 +220,7 @@ DECLARE
   v_resolved uuid;
 BEGIN
   PERFORM set_config('request.jwt.claims',
-    json_build_object('sub', v_sub, 'email', v_email, 'role', 'authenticated')::text, true);
+    json_build_object('sub', v_sub, 'email', v_email, 'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_sub, true);
   PERFORM set_config('request.jwt.claim.email', v_email, true);
 
@@ -248,7 +248,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_a_sub'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
 
   SELECT count(*) INTO v_count FROM public.users WHERE id = v_user_a;
@@ -284,7 +284,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_a_sub'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
 
   -- Modification bénigne autorisée sur son propre profil
@@ -367,7 +367,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.admin_a'),
                       'email', current_setting('s2test.admin_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
 
   IF NOT public.fn_current_user_is_pharmacy_admin() THEN
@@ -448,7 +448,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_a_sub'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
 
   SELECT count(*) INTO v_count FROM public.user_sessions
@@ -493,7 +493,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_a_sub'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
 
   SELECT count(*) INTO v_count FROM public.audit_logs WHERE pharmacy_id = v_pharm_b;
@@ -561,7 +561,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_a_sub'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
 
   SELECT count(*) INTO v_count FROM public.roles WHERE id = v_role_a;
@@ -586,7 +586,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.admin_a'),
                       'email', current_setting('s2test.admin_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
 
   INSERT INTO public.roles (pharmacy_id, name, code, is_system)
@@ -642,7 +642,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_a_sub'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
 
   SELECT count(*) INTO v_count FROM public.role_permissions WHERE role_id = v_role_a;
@@ -663,7 +663,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.admin_a'),
                       'email', current_setting('s2test.admin_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
 
   INSERT INTO public.role_permissions (role_id, permission_code)
@@ -701,7 +701,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_no_pharmacy'),
                       'email', current_setting('s2test.user_no_pharmacy_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_no_pharmacy'), true);
   IF public.fn_current_user_pharmacy_id() IS NOT NULL THEN
     RAISE EXCEPTION 'T09 FAIL: user sans pharmacie obtient un pharmacy_id';
@@ -717,7 +717,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_suspended'),
                       'email', current_setting('s2test.user_suspended_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_suspended'), true);
   IF public.fn_current_app_user_id() IS NOT NULL THEN
     RAISE EXCEPTION 'T09 FAIL: utilisateur inactif resolvable';
@@ -731,7 +731,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_susp_pharm'),
                       'email', current_setting('s2test.user_susp_pharm_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_susp_pharm'), true);
   IF public.fn_current_app_user_id() IS NULL THEN
     RAISE EXCEPTION 'T09 FAIL: user actif de pharmacie suspendue non resolu';
@@ -757,7 +757,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_b'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_b'), true);
 
   IF public.fn_current_app_user_id() IS NOT NULL THEN
@@ -783,7 +783,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.super_admin'),
                       'email', current_setting('s2test.super_admin_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.super_admin'), true);
 
   IF NOT public.fn_current_user_is_super_admin() THEN
@@ -911,7 +911,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_a_sub'),
                       'email', current_setting('s2test.user_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_a_sub'), true);
 
   DELETE FROM public.users WHERE id = v_user_b;
@@ -945,7 +945,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.admin_a'),
                       'email', current_setting('s2test.admin_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
 
   DELETE FROM public.users WHERE id = v_user_b;
@@ -979,7 +979,7 @@ BEGIN
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.admin_a'),
                       'email', current_setting('s2test.admin_a_email'),
-                      'role', 'authenticated')::text, true);
+                      'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
 
   v_denied := false;

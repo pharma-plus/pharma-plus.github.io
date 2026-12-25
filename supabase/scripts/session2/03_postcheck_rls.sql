@@ -110,8 +110,12 @@ WHERE n.nspname = 'public'
     'fn_role_in_current_scope',
     'fn_role_editable_by_current_user',
     'fn_branch_belongs_to_pharmacy',
+    'fn_permission_is_delegable',
+    'fn_actor_has_permission',
     'fn_guard_users_sensitive_write',
-    'fn_guard_roles_write'
+    'fn_guard_user_sessions_write',
+    'fn_guard_roles_write',
+    'fn_guard_role_permissions_write'
   )
 ORDER BY p.proname;
 
@@ -294,7 +298,7 @@ BEGIN
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname = 'public'
-     AND p.proname IN ('fn_guard_users_sensitive_write', 'fn_guard_roles_write')
+     AND p.proname IN ('fn_guard_users_sensitive_write', 'fn_guard_user_sessions_write', 'fn_guard_roles_write', 'fn_guard_role_permissions_write')
      AND has_function_privilege('authenticated', p.oid, 'EXECUTE');
   IF v_count <> 0 THEN
     v_failures := array_append(v_failures,
@@ -314,12 +318,13 @@ BEGIN
     JOIN pg_namespace n ON n.oid = c.relnamespace
    WHERE n.nspname = 'public'
      AND t.tgname IN (
-       'trg_s2_guard_users_sensitive_write', 'trg_s2_guard_roles_write'
+       'trg_s2_guard_users_sensitive_write', 'trg_s2_guard_user_sessions_write',
+       'trg_s2_guard_roles_write', 'trg_s2_guard_role_permissions_write'
      )
      AND t.tgenabled <> 'D';
-  IF v_count <> 2 THEN
+  IF v_count <> 4 THEN
     v_failures := array_append(v_failures,
-      format('Triggers Session 2 actifs attendus=2 obtenu=%s', v_count));
+      format('Triggers Session 2 actifs attendus=4 obtenu=%s', v_count));
   END IF;
 
   -- 10. Propriétaire des fonctions peut contourner RLS (sinon récursion)

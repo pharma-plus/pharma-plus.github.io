@@ -22,7 +22,9 @@ BEGIN;
 
 -- 1. Triggers Session 2
 DROP TRIGGER IF EXISTS trg_s2_guard_users_sensitive_write ON public.users;
+DROP TRIGGER IF EXISTS trg_s2_guard_user_sessions_write ON public.user_sessions;
 DROP TRIGGER IF EXISTS trg_s2_guard_roles_write ON public.roles;
+DROP TRIGGER IF EXISTS trg_s2_guard_role_permissions_write ON public.role_permissions;
 
 -- 2. Politiques Session 2 (liste nominative, sans CASCADE)
 DROP POLICY IF EXISTS s2_users_select ON public.users;
@@ -49,8 +51,12 @@ DROP POLICY IF EXISTS s2_role_permissions_update ON public.role_permissions;
 DROP POLICY IF EXISTS s2_role_permissions_delete ON public.role_permissions;
 
 -- 3. Fonctions Session 2 (signatures exactes, sans CASCADE)
+DROP FUNCTION IF EXISTS public.fn_guard_role_permissions_write();
+DROP FUNCTION IF EXISTS public.fn_guard_user_sessions_write();
 DROP FUNCTION IF EXISTS public.fn_guard_users_sensitive_write();
 DROP FUNCTION IF EXISTS public.fn_guard_roles_write();
+DROP FUNCTION IF EXISTS public.fn_actor_has_permission(text);
+DROP FUNCTION IF EXISTS public.fn_permission_is_delegable(text);
 DROP FUNCTION IF EXISTS public.fn_branch_belongs_to_pharmacy(uuid, uuid);
 DROP FUNCTION IF EXISTS public.fn_role_editable_by_current_user(uuid);
 DROP FUNCTION IF EXISTS public.fn_role_in_current_scope(uuid);
