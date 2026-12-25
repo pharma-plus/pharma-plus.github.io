@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'product_image_status.dart';
 
 /// ============================================================
 /// MINIATURES 3D DES PRODUITS (panier POS, catalogue) — style
@@ -29,6 +30,21 @@ class ProductThumb extends StatelessWidget {
   final Color tint;
   final double size;
   final String? semanticLabel;
+
+  /// Statut workflow photo catalogue (Session 3). Quand il est fourni :
+  ///  - seule une photo `verified` avec URL est affichee ;
+  ///  - sinon un visuel NEUTRE « Photo non disponible » est rendu (aucune
+  ///    illustration de marque simulee, aucune photo non verifiee) ;
+  ///  - si l'image verifiee echoue au chargement, le meme visuel neutre
+  ///    remplace l'image.
+  /// `null` conserve le comportement historique (illustration peinte) pour
+  /// les ecrans hors catalogue.
+  final String? status;
+
+  /// Affiche le libelle textuel dans le visuel neutre quand la taille le
+  /// permet (>= 64 px). Toujours presente dans le Semantics/Tooltip.
+  final bool showUnavailableLabel;
+
   const ProductThumb({
     super.key,
     required this.art,
@@ -36,16 +52,141 @@ class ProductThumb extends StatelessWidget {
     required this.tint,
     this.size = 26,
     this.semanticLabel,
+    this.status,
+    this.showUnavailableLabel = true,
   });
+
+  Widget _neutralPlaceholder(BuildContext context) {
+    final color = ProductImageStatus.foreground(context, status);
+    final showText = showUnavailableLabel && size >= 64;
+    final label = ProductImageStatus.label(status);
+    final semantic = semanticLabel != null
+        ? '$semanticLabel — Photo non disponible'
+        : 'Photo non disponible ($label)';
+    return Tooltip(
+      message: semantic,
+      child: Semantics(
+        label: semantic,
+        image: true,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(size * 0.18),
+            border: Border.all(color: color.withValues(alpha: 0.35)),
+          ),
+          padding: EdgeInsets.all(size * 0.10),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                ProductImageStatus.icon(status),
+                size: showText ? size * 0.34 : size * 0.58,
+                color: color,
+              ),
+              if (showText) ...[
+                SizedBox(height: size * 0.06),
+                Flexible(
+                  child: Text(
+                    'Photo non disponible',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 1.15,
+                      fontWeight: FontWeight.w600,
+                      color: color,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final img = image?.trim();
+    final hasImage = img != null && img.isNotEmpty;
+
+    // --- Mode catalogue explicite (statut fourni) ---
+    if (status != null) {
+      final displayable =
+          ProductImageStatus.canDisplayPhoto(status, hasImage ? img : null);
+      Widget inner;
+      if (!displayable) {
+        inner = _neutralPlaceholder(context);
+      } else if (img!.startsWith('http')) {
+        inner = Image.network(
+          img,
+          width: size,
+          height: size,
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.low,
+          semanticLabel: semanticLabel ?? 'Photo vérifiée',
+          loadingBuilder: (context, child, progress) {
+            if (progress == null) return child;
+            return SizedBox(
+              width: size,
+              height: size,
+              child: const Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            );
+          },
+          errorBuilder: (context, _, __) => _neutralPlaceholder(context),
+        );
+      } else {
+        inner = Image.asset(
+          img,
+          width: size,
+          height: size,
+          fit: BoxFit.contain,
+          semanticLabel: semanticLabel ?? 'Photo vérifiée',
+          errorBuilder: (context, _, __) => _neutralPlaceholder(context),
+        );
+      }
+      final verified =
+          ProductImageStatus.canDisplayPhoto(status, hasImage ? img : null);
+      final fg = ProductImageStatus.foreground(context, status);
+      return Container(
+        width: size + 10,
+        height: size + 10,
+        decoration: BoxDecoration(
+          color: verified
+              ? tint.withValues(alpha: 0.14)
+              : fg.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(size * 0.28),
+          border: Border.all(
+            color: verified
+                ? tint.withValues(alpha: 0.38)
+                : fg.withValues(alpha: 0.30),
+          ),
+        ),
+        child: Center(
+          child: Semantics(
+            label: semanticLabel,
+            child: inner,
+          ),
+        ),
+      );
+    }
+
+    // --- Mode historique (hors catalogue) ---
     Widget fallback() =>
         CustomPaint(size: Size.square(size), painter: ProductArtPainter(art));
     Widget inner = fallback();
-    final img = image;
-    if (img != null && img.trim().isNotEmpty) {
-      final uri = img.trim();
+    if (hasImage) {
+      final uri = img;
       inner = uri.startsWith('http')
           ? Image.network(uri,
               width: size,

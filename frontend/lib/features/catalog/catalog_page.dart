@@ -14,8 +14,11 @@ import '../../core/widgets/barcode_scanner.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/glass_card.dart';
+import '../../core/widgets/product_art.dart';
+import '../../core/widgets/product_image_status.dart';
 import '../../core/widgets/shared.dart';
 import '../shell/shell_nav.dart';
+import 'catalog_image_admin.dart';
 
 /// Une option de filtre (facette reelle renvoyee par l'API).
 class _Facet {
@@ -76,6 +79,12 @@ class _CatalogPageState extends State<CatalogPage> {
   String? _fAvail; // en_stock | hors_stock
   String? _fPrice; // tranche id ("0-50")
   String? _fPathologie; // valeur tracee medicine_indications
+  String? _fImage; // statut photo Session 3 (si migration appliquee)
+
+  /// Vrai des qu'une reponse API contient `image_status` : tant que la
+  /// migration additive Session 3 n'est pas appliquee, aucun filtre/écriture
+  /// photo n'est envoye au backend (aucune erreur de colonne inconnue).
+  bool _imageWorkflowSupported = false;
 
   static const Map<String, List<num?>> _priceRanges = {
     '0-50': [0, 50],
@@ -92,7 +101,8 @@ class _CatalogPageState extends State<CatalogPage> {
       _fStatus != null ||
       _fAvail != null ||
       _fPrice != null ||
-      _fPathologie != null;
+      _fPathologie != null ||
+      _fImage != null;
 
   @override
   void dispose() {
@@ -159,6 +169,8 @@ class _CatalogPageState extends State<CatalogPage> {
       if (_fDosage != null) 'dosage': 'eq.$_fDosage',
       if (_fStatus != null) 'status': 'eq.$_fStatus',
       if (_fPathologie != null) 'pathologie': _fPathologie,
+      if (_fImage != null && _imageWorkflowSupported)
+        'image_status': 'eq.$_fImage',
     };
     // Tranche de prix (PostgREST and= pour cumuler min+max).
     final range = _fPrice != null ? _priceRanges[_fPrice] : null;
@@ -207,8 +219,11 @@ class _CatalogPageState extends State<CatalogPage> {
       return;
     }
     setState(() {
-      final incoming =
-          ApiList.of(result.data).map(Medication.fromJson).toList();
+      final rawRows = ApiList.of(result.data);
+      final incoming = rawRows.map(Medication.fromJson).toList();
+      if (rawRows.any((e) => e.containsKey('image_status'))) {
+        _imageWorkflowSupported = true;
+      }
       // "Charger plus" : cumuler les pages au lieu de remplacer la liste.
       _items = page > 1 ? [..._items, ...incoming] : incoming;
       _total = ApiList.total(result.data, result.meta);
@@ -245,6 +260,7 @@ class _CatalogPageState extends State<CatalogPage> {
       _fAvail = null;
       _fPrice = null;
       _fPathologie = null;
+      _fImage = null;
     });
     _load(page: 1, query: _search.text);
   }
@@ -305,6 +321,7 @@ class _CatalogPageState extends State<CatalogPage> {
         child: _MedicationDetail(
           medication: medication,
           stock: _stock[medication.id],
+          onChanged: () => _load(page: _page, query: _search.text),
           onEdit: () {
             Navigator.pop(context);
             _showForm(medication).then((changed) {
@@ -331,6 +348,13 @@ class _CatalogPageState extends State<CatalogPage> {
     final form = TextEditingController(text: medication?.form ?? '');
     final presentation =
         TextEditingController(text: medication?.presentation ?? '');
+    final unitsPerBox = TextEditingController(
+        text: medication?.unitsPerBox?.toString() ?? '');
+    final packaging =
+        TextEditingController(text: medication?.packagingType ?? '');
+    final volumeWeight =
+        TextEditingController(text: medication?.volumeWeight ?? '');
+    final amm = TextEditingController(text: medication?.ammNumber ?? '');
     final laboratory =
         TextEditingController(text: medication?.laboratoryName ?? '');
     final therapeuticClass =
@@ -440,6 +464,42 @@ class _CatalogPageState extends State<CatalogPage> {
                         decoration:
                             const InputDecoration(labelText: 'Présentation')),
                     const SizedBox(height: 10),
+                    if (_imageWorkflowSupported) ...[
+                      Row(children: [
+                        Expanded(
+                          child: TextField(
+                              controller: unitsPerBox,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                  labelText: 'Unités / boîte',
+                                  helperText: 'Entier > 0')),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                              controller: packaging,
+                              decoration: const InputDecoration(
+                                  labelText: 'Conditionnement')),
+                        ),
+                      ]),
+                      const SizedBox(height: 10),
+                      Row(children: [
+                        Expanded(
+                          child: TextField(
+                              controller: volumeWeight,
+                              decoration: const InputDecoration(
+                                  labelText: 'Volume / poids')),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                              controller: amm,
+                              decoration: const InputDecoration(
+                                  labelText: 'N° AMM')),
+                        ),
+                      ]),
+                      const SizedBox(height: 10),
+                    ],
                     TextField(
                         controller: substance,
                         decoration: const InputDecoration(
@@ -600,6 +660,7 @@ class _CatalogPageState extends State<CatalogPage> {
       }
     }
 
+    final unitsParsed = int.tryParse(unitsPerBox.text.trim());
     final payload = <String, dynamic>{
       'name': name.text.trim(),
       'dci': dci.text.trim(),
@@ -624,6 +685,17 @@ class _CatalogPageState extends State<CatalogPage> {
           ? null
           : therapeuticClass.text.trim(),
       'tva_rate': double.tryParse(tva.text) ?? 0,
+      // Champs additifs Session 3 : envoyés uniquement si la migration est
+      // détectée (évite toute erreur de colonne inconnue avant déploiement).
+      if (_imageWorkflowSupported) ...{
+        'units_per_box':
+            unitsParsed != null && unitsParsed > 0 ? unitsParsed : null,
+        'packaging_type':
+            packaging.text.trim().isEmpty ? null : packaging.text.trim(),
+        'volume_weight':
+            volumeWeight.text.trim().isEmpty ? null : volumeWeight.text.trim(),
+        'amm_number': amm.text.trim().isEmpty ? null : amm.text.trim(),
+      },
     };
     if (medication == null) {
       payload['is_parapharmacie'] = _paraMode;
@@ -632,8 +704,11 @@ class _CatalogPageState extends State<CatalogPage> {
       if (mounted) _showResult(result.success, result.error?.message ?? 'Créé');
       return result.success;
     }
+    // PATCH (partiel) et non PUT : un PUT réécrirait la ligne entière et
+    // remettrait à zéro les colonnes photo (image_status, preuve...) absentes
+    // du formulaire — perte silencieuse de vérifications.
     final result = await ApiClient.instance
-        .put('/catalog/medications/${medication.id}', body: payload);
+        .patch('/catalog/medications/${medication.id}', body: payload);
     if (mounted) {
       _showResult(result.success, result.error?.message ?? 'Enregistré');
     }
@@ -659,7 +734,16 @@ class _CatalogPageState extends State<CatalogPage> {
         title: Text(
             _paraMode ? S.t('parapharmacy', locale) : S.t('catalog', locale)),
         actions: [
-          IconButton(onPressed: _create, icon: const Icon(Icons.add)),
+          IconButton(
+            tooltip: 'Contrôle des photos',
+            onPressed: () => showCatalogImageAdmin(context),
+            icon: const Icon(Icons.photo_library_outlined),
+          ),
+          IconButton(
+            tooltip: 'Nouveau produit',
+            onPressed: _create,
+            icon: const Icon(Icons.add),
+          ),
         ],
       ),
       body: Column(
@@ -708,6 +792,24 @@ class _CatalogPageState extends State<CatalogPage> {
                     _load(page: 1, query: _search.text);
                   },
                 ),
+                if (_imageWorkflowSupported)
+                  _filterDropdown(
+                    label: 'Photo',
+                    value: _fImage,
+                    enabled: true,
+                    options: const [
+                      _Facet('Photo vérifiée', 'verified'),
+                      _Facet('Photo manquante', 'missing'),
+                      _Facet('À vérifier', 'needs_review'),
+                      _Facet('Trouvée (à vérifier)', 'discovered'),
+                      _Facet('Ambigüe', 'ambiguous'),
+                      _Facet('Rejetée', 'rejected'),
+                    ],
+                    onChanged: (v) {
+                      setState(() => _fImage = v);
+                      _load(page: 1, query: _search.text);
+                    },
+                  ),
                 _filterDropdown(
                   label: 'Prix (DH)',
                   value: _fPrice,
@@ -1078,12 +1180,15 @@ class _CatalogPageState extends State<CatalogPage> {
       width: w,
       child: Padding(
         padding: const EdgeInsets.only(right: 8),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: align,
-          style: _headerStyle,
+        child: Tooltip(
+          message: label,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: align,
+            style: _headerStyle,
+          ),
         ),
       ),
     );
@@ -1139,6 +1244,28 @@ class _CatalogPageState extends State<CatalogPage> {
     );
   }
 
+  /// Cellule texte tronquee visuellement mais TOUJOURS consultable en
+  /// entier (tooltip) et dans la fiche detaillee (aucune info perdue).
+  Widget _cellText(
+    String text, {
+    TextStyle? style,
+    TextAlign align = TextAlign.left,
+    int maxLines = 1,
+  }) {
+    final clean = text.trim().isEmpty ? 'Non renseigné' : text;
+    return Tooltip(
+      message: clean,
+      waitDuration: const Duration(milliseconds: 500),
+      child: Text(
+        clean,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        textAlign: align,
+        style: style,
+      ),
+    );
+  }
+
   Widget _tableRow(
     Medication m,
     int i, {
@@ -1173,77 +1300,94 @@ class _CatalogPageState extends State<CatalogPage> {
             children: [
               _dataCell(
                 medW,
-                Text(m.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 12.5)),
+                Row(
+                  children: [
+                    ProductThumb(
+                      art: ProductArt.generic,
+                      image: m.photoUrl,
+                      status: m.imageStatus,
+                      tint: AppColors.sageGreen,
+                      size: 34,
+                      semanticLabel: m.name,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _cellText(m.name,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12.5)),
+                          if ((m.presentation ?? '').trim().isNotEmpty)
+                            _cellText(m.presentation!,
+                                style: TextStyle(fontSize: 11, color: muted)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
               _dataCell(
                 TableColumnWidths.width(TableColumnType.description),
-                Text(_notProvided(m.dci),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                _cellText(_notProvided(m.dci),
                     style: cellStyle.copyWith(color: muted)),
               ),
               _dataCell(
                 TableColumnWidths.width(TableColumnType.code),
-                Text(_notProvided(m.dosage),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: cellStyle),
+                _cellText(_notProvided(m.dosage), style: cellStyle),
               ),
               _dataCell(
                 TableColumnWidths.width(TableColumnType.code),
-                Text(_notProvided(m.form),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: cellStyle),
+                _cellText(_notProvided(m.form), style: cellStyle),
               ),
               _dataCell(
                 TableColumnWidths.width(TableColumnType.description),
-                Text(_notProvided(m.laboratoryName),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: cellStyle),
+                _cellText(_notProvided(m.laboratoryName), style: cellStyle),
               ),
               _dataCell(
                 TableColumnWidths.width(TableColumnType.money),
-                Text(m.priceSale > 0 ? Fmt.money(m.priceSale) : 'Non renseigné',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.right,
+                _cellText(
+                    m.priceSale > 0 ? Fmt.money(m.priceSale) : 'Non renseigné',
+                    align: TextAlign.right,
                     style: cellStyle.copyWith(fontWeight: FontWeight.w700)),
                 align: TextAlign.right,
               ),
               _dataCell(
                 TableColumnWidths.width(TableColumnType.status),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: statusColor.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(20),
+                Tooltip(
+                  message: statusLabel,
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: statusColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(statusLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: statusColor)),
                   ),
-                  child: Text(statusLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: statusColor)),
                 ),
               ),
               _dataCell(
                 TableColumnWidths.width(TableColumnType.quantity),
-                Text(stockText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: stockColor)),
+                Tooltip(
+                  message: stockText,
+                  child: Text(stockText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: stockColor)),
+                ),
                 align: TextAlign.right,
               ),
               _dataCell(
@@ -1321,8 +1465,7 @@ class _CatalogPageState extends State<CatalogPage> {
               child: Text(m.name,
                   style: const TextStyle(
                       fontWeight: FontWeight.w800, fontSize: 18),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis),
+                  maxLines: 2),
             ),
           ],
         ),
@@ -1420,24 +1563,39 @@ class _CatalogPageState extends State<CatalogPage> {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         onTap: () => _showDetail(m),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            ProductThumb(
+              art: ProductArt.generic,
+              image: m.photoUrl,
+              status: m.imageStatus,
+              tint: AppColors.sageGreen,
+              size: 46,
+              semanticLabel: m.name,
+            ),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(m.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w700, fontSize: 13)),
+                  Tooltip(
+                    message: m.name,
+                    child: Text(m.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 13)),
+                  ),
                   const SizedBox(height: 2),
                   Text(
                     [
                       _notProvided(m.dci),
                       _notProvided(m.dosage),
                       _notProvided(m.form),
+                      if ((m.presentation ?? '').trim().isNotEmpty)
+                        m.presentation!,
                     ].join(' · '),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, color: muted),
                   ),
@@ -1492,10 +1650,12 @@ class _CatalogPageState extends State<CatalogPage> {
               children: [
                 Text(
                   m.priceSale > 0 ? Fmt.money(m.priceSale) : '—',
-                  style: const TextStyle(
+                  style: TextStyle(
                       fontWeight: FontWeight.w800,
                       fontSize: 13.5,
-                      color: AppColors.gold),
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? AppColors.champagne
+                          : AppColors.champagneInk),
                 ),
                 const SizedBox(height: 2),
                 IconButton(
@@ -1672,8 +1832,12 @@ class _MedicationDetail extends StatefulWidget {
   final Medication medication;
   final double? stock;
   final VoidCallback onEdit;
+  final VoidCallback? onChanged;
   const _MedicationDetail(
-      {required this.medication, this.stock, required this.onEdit});
+      {required this.medication,
+      this.stock,
+      required this.onEdit,
+      this.onChanged});
 
   @override
   State<_MedicationDetail> createState() => _MedicationDetailState();
@@ -1702,6 +1866,25 @@ class _MedicationDetailState extends State<_MedicationDetail> {
   }
 
   static const String _unverified = 'Information non vérifiée ou indisponible';
+
+  Future<void> _managePhoto() async {
+    final changed = await showCatalogImageManager(
+      context,
+      medication: widget.medication,
+      canEdit:
+          context.read<AuthStore>().user?.hasPermission('catalog:edit') ??
+              false,
+    );
+    if (changed) {
+      widget.onChanged?.call();
+      if (mounted) Navigator.of(context).maybePop();
+    }
+  }
+
+  String _notProvided(dynamic v) {
+    final s = v == null ? '' : '$v'.trim();
+    return s.isEmpty ? 'Non renseigné' : s;
+  }
 
   String _np(dynamic v) {
     if (v == null) return _unverified;
@@ -1761,6 +1944,23 @@ class _MedicationDetailState extends State<_MedicationDetail> {
     final labName = med?['laboratory_name'] ?? lab?['name'] ?? m.laboratoryName;
     final tva = med?['tva_rate'] ?? m.tvaRate;
     final classe = med?['therapeutic_class'] ?? m.therapeuticClass;
+    final workflow = m.hasImageWorkflow ||
+        (med != null && med.containsKey('image_status'));
+    final photoStatus =
+        (med?['image_status'] as String?) ?? m.imageStatus;
+    final photoUrl = (med?['photo_url'] as String?) ?? m.photoUrl;
+    final photoSourceType = (med?['image_source_type'] as String?) ??
+        m.imageSourceType;
+    final photoSourceUrl =
+        (med?['image_source_url'] as String?) ?? m.imageSourceUrl;
+    final photoVerifiedAt =
+        (med?['image_verified_at'] as String?) ?? m.imageVerifiedAt;
+    final photoVerifiedBy =
+        (med?['image_verified_by']?.toString()) ?? m.imageVerifiedBy;
+    final photoNote = (med?['image_review_note'] as String?) ??
+        m.imageReviewNote;
+    final photoUpdatedAt =
+        (med?['image_updated_at']?.toString()) ?? m.imageUpdatedAt;
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -1769,18 +1969,73 @@ class _MedicationDetailState extends State<_MedicationDetail> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(Icons.medication,
-                    color:
-                        isDark ? AppColors.sageGreen : AppColors.sageGreenInk,
-                    size: 28),
-                const SizedBox(width: 8),
+                ProductThumb(
+                  art: ProductArt.generic,
+                  image: photoUrl,
+                  status: workflow ? photoStatus : 'missing',
+                  tint: AppColors.sageGreen,
+                  size: 84,
+                  semanticLabel: m.name,
+                ),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: Text(m.name,
-                      style: const TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w800)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Nom complet : aucune troncature dans la fiche.
+                      Text(m.name,
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 4),
+                      Text(
+                        [
+                          _notProvided(dosage),
+                          _notProvided(form),
+                          if ('${pres ?? ''}'.trim().isNotEmpty)
+                            '${pres ?? ''}'.trim(),
+                        ].join(' · '),
+                        style: TextStyle(fontSize: 12.5, color: muted),
+                      ),
+                      const SizedBox(height: 6),
+                      if (workflow)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: ProductImageStatus.tint(
+                                context, photoStatus),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                ProductImageStatus.icon(photoStatus),
+                                size: 14,
+                                color: ProductImageStatus.foreground(
+                                    context, photoStatus),
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  ProductImageStatus.label(photoStatus),
+                                  style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: ProductImageStatus.foreground(
+                                          context, photoStatus)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
                 IconButton(
+                    tooltip: 'Modifier',
                     onPressed: widget.onEdit,
                     icon: const Icon(Icons.edit_outlined)),
               ],
@@ -1792,6 +2047,40 @@ class _MedicationDetailState extends State<_MedicationDetail> {
                   : (_details == null ? 'Détails indisponibles' : ''),
               style: TextStyle(fontSize: 12, color: muted),
             ),
+            section('Photo'),
+            if (!workflow)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  'Workflow photo non déployé : la migration additive '
+                  'Session 3 n\'est pas appliquée sur cet environnement. '
+                  'Aucune photo n\'est affichée comme exacte.',
+                  style: TextStyle(fontSize: 12, color: muted),
+                ),
+              )
+            else ...[
+              row('Statut photo', ProductImageStatus.label(photoStatus)),
+              row('Type de source',
+                  photoSourceType == null
+                      ? _unverified
+                      : catalogImageSourceLabel(photoSourceType)),
+              row('URL de la photo', _np(photoUrl)),
+              row('URL source (preuve)', _np(photoSourceUrl)),
+              row('Vérifiée le', _np(photoVerifiedAt)),
+              row('Vérifiée par', photoVerifiedBy ?? _unverified),
+              row('Note de contrôle',
+                  (photoNote ?? '').trim().isEmpty ? _unverified : photoNote!),
+              row('Dernière mise à jour', _np(photoUpdatedAt)),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.photo_camera_back_outlined, size: 18),
+                  label: const Text('Gérer la photo de cette présentation'),
+                  onPressed: _managePhoto,
+                ),
+              ),
+            ],
             section('Identité'),
             row('Nom commercial', m.name),
             row('DCI', _np(dci)),
@@ -1802,6 +2091,14 @@ class _MedicationDetailState extends State<_MedicationDetail> {
             row('Dosage', _np(dosage)),
             row('Forme', _np(form)),
             row('Présentation', _np(pres)),
+            row('Conditionnement',
+                _np(med?['packaging_type'] ?? m.packagingType)),
+            row('Unités par boîte',
+                _np(med?['units_per_box'] ?? m.unitsPerBox)),
+            row('Volume / poids',
+                _np(med?['volume_weight'] ?? m.volumeWeight)),
+            row('N° AMM',
+                _np(med?['amm_number'] ?? ref?['amm_number'] ?? m.ammNumber)),
             row('Substance active', _np(substance)),
             row('Composition', _np(med?['composition'])),
             section('Laboratoire'),
@@ -1848,7 +2145,6 @@ class _MedicationDetailState extends State<_MedicationDetail> {
             row('Date source', _np(prov?['date_source'])),
             row('Date import', _np(prov?['date_import'])),
             if (ref != null) ...[
-              row('N° AMM', _np(ref['amm_number'])),
               row('Code produit', _np(ref['code_produit'])),
             ],
             const SizedBox(height: 14),

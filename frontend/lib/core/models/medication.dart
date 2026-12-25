@@ -43,9 +43,45 @@ class Medication {
   /// FK vers laboratories (laboratoire rattache au produit).
   final String? laboratoryId;
 
+  /// Numero AMM (colonne additive 20261012170000_medications_amm_number).
+  final String? ammNumber;
+
+  /// Identite complete de presentation (colonnes additives Session 3).
+  final int? unitsPerBox;
+  final String? packagingType;
+  final String? volumeWeight;
+
+  /// Workflow photo Session 3 : statut, source et preuve de verification.
+  /// Statuts : missing | discovered | ambiguous | verified | rejected |
+  /// needs_review. Une photo n'est affichable que si `hasVerifiedPhoto`.
+  final String imageStatus;
+  final String? imageSourceType;
+  final String? imageSourceUrl;
+  final String? imageVerifiedAt;
+  final String? imageVerifiedBy;
+  final String? imageReviewNote;
+  final String? imageUpdatedAt;
+
+  /// Vrai si la reponse API contenait la colonne `image_status`
+  /// (migration Session 3 appliquee). Sert a ne jamais envoyer de champs
+  /// inconnus du backend avant migration.
+  final bool hasImageWorkflow;
+
   const Medication({
     required this.id,
     required this.name,
+    this.ammNumber,
+    this.unitsPerBox,
+    this.packagingType,
+    this.volumeWeight,
+    this.imageStatus = 'missing',
+    this.imageSourceType,
+    this.imageSourceUrl,
+    this.imageVerifiedAt,
+    this.imageVerifiedBy,
+    this.imageReviewNote,
+    this.imageUpdatedAt,
+    this.hasImageWorkflow = false,
     this.dci,
     this.genericName,
     this.dosage,
@@ -74,8 +110,16 @@ class Medication {
     this.laboratoryId,
   });
 
-  /// Zone du Plan 3D où se trouve le médicament (dérivée de `shelfLocation`).
+  /// Zone du Plan 3D ou se trouve le medicament (derivee de `shelfLocation`).
   String? get zone => shelfLocation;
+
+  /// Une photo n'est affichee comme EXACTE que si elle est verifiee et
+  /// possede une URL. Tout autre etat affiche un visuel neutre
+  /// "Photo non disponible" (jamais de photo approximative).
+  bool get hasVerifiedPhoto =>
+      imageStatus == 'verified' &&
+      photoUrl != null &&
+      photoUrl!.trim().isNotEmpty;
 
   bool get inStock => (stockQuantity ?? 0) > 0;
   bool get isLowStock => (stockQuantity ?? 0) <= minStock;
@@ -114,6 +158,28 @@ class Medication {
         ph: json['ph'] == null ? null : _d(json['ph']),
         ppc: json['ppc'] == null ? null : _d(json['ppc']),
         laboratoryId: json['laboratory_id'] as String?,
+        ammNumber: (json['amm_number'] ?? json['ammNumber']) as String?,
+        unitsPerBox: (json['units_per_box'] as num?)?.toInt(),
+        packagingType:
+            (json['packaging_type'] ?? json['packagingType']) as String?,
+        volumeWeight:
+            (json['volume_weight'] ?? json['volumeWeight']) as String?,
+        imageStatus: (json['image_status'] ?? json['imageStatus']) as String? ??
+            'missing',
+        imageSourceType: (json['image_source_type'] ??
+            json['imageSourceType']) as String?,
+        imageSourceUrl:
+            (json['image_source_url'] ?? json['imageSourceUrl']) as String?,
+        imageVerifiedAt: (json['image_verified_at'] ??
+            json['imageVerifiedAt'])?.toString(),
+        imageVerifiedBy: (json['image_verified_by'] ??
+            json['imageVerifiedBy'])?.toString(),
+        imageReviewNote:
+            (json['image_review_note'] ?? json['imageReviewNote']) as String?,
+        imageUpdatedAt: (json['image_updated_at'] ??
+            json['imageUpdatedAt'])?.toString(),
+        hasImageWorkflow: json.containsKey('image_status') ||
+            json.containsKey('imageStatus'),
         stockQuantity: json['stock_quantity'] != null
             ? _d(json['stock_quantity'])
             : (json['stock'] != null ? _d(json['stock']) : null),

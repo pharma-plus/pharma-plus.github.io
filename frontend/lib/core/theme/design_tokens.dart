@@ -62,12 +62,25 @@ abstract final class PharmaTokens {
   // TYPOGRAPHIE
   // =========================================================================
 
-  static const String fontFamily = 'Inter';
+  /// Source unique de vérité typographique : alignée sur `AppTheme`
+  /// (Times New Roman, police officielle PHARMA+). Aucune police externe
+  /// n'étant embarquée dans `pubspec.yaml`, déclarer « Inter » ou
+  /// « Roboto Mono » provoquait un fallback système incohérent selon
+  /// l'écran (audit Session 3).
+  static const String fontFamily = 'Times New Roman';
   static const String fontFamilyFallback = 'Noto Sans Arabic';
+  static const List<String> fontFamilyFallbacks = [
+    'Georgia',
+    'Times',
+    'serif',
+    'Arial',
+    'Noto Sans Arabic',
+  ];
 
   // Échelle de tailles (rem-based, 1rem = 16px)
-  static const double fontSizeXs = 11; // 0.6875rem
-  static const double fontSizeSm = 12; // 0.75rem
+  // Plancher relevé à 12 px : aucun texte utile sous 12 px (WCAG/lisibilité).
+  static const double fontSizeXs = 12; // 0.75rem
+  static const double fontSizeSm = 13; // 0.8125rem
   static const double fontSizeBase = 14; // 0.875rem
   static const double fontSizeMd = 15; // 0.9375rem
   static const double fontSizeLg = 16; // 1rem
@@ -214,13 +227,15 @@ abstract final class PharmaTokens {
   static TextStyle get fieldLabel => labelMedium.copyWith(color: textSecondary);
   static TextStyle get fieldInput => bodyMedium;
   static TextStyle get fieldHelper => bodySmall;
-  static TextStyle get fieldError => bodySmall.copyWith(color: danger);
+  static TextStyle get fieldError =>
+      bodySmall.copyWith(color: const Color(0xFFB42318));
   static TextStyle get tableHeader =>
       labelMedium.copyWith(color: textSecondary);
   static TextStyle get tableCell => bodyMedium;
   static TextStyle get tableCellNumeric => bodyMedium.copyWith(
         fontFeatures: const [FontFeature.tabularFigures()],
-        fontFamily: 'Roboto Mono',
+        fontFamily: fontFamily,
+        fontFamilyFallback: fontFamilyFallbacks,
       );
   static TextStyle get badge => labelSmall.copyWith(
         fontWeight: weightSemiBold,
@@ -501,6 +516,26 @@ class PharmaTokensHelper {
   Color get warning => PharmaTokens.warning;
   Color get danger => PharmaTokens.danger;
   Color get info => PharmaTokens.info;
+
+  // Variantes TEXTE à contraste WCAG AA (>= 4.5:1 sur surface claire/sombre).
+  // Ne pas utiliser les couleurs de remplissage (sageGreen, ambre, or) pour
+  // du texte : elles échouent sur fond clair (audit Session 3).
+  Color get successText => _context.isDark
+      ? const Color(0xFF7FD3A3)
+      : const Color(0xFF17603C);
+  Color get warningText => _context.isDark
+      ? const Color(0xFFF4C06A)
+      : const Color(0xFF8A5300);
+  Color get dangerText => _context.isDark
+      ? const Color(0xFFFF8A80)
+      : const Color(0xFFB42318);
+  Color get infoText =>
+      _context.isDark ? const Color(0xFF8CCBEF) : const Color(0xFF1B5F8A);
+  Color get goldText => _context.isDark
+      ? const Color(0xFFE3C17D)
+      : const Color(0xFF7A5A12);
+  Color get primaryText =>
+      _context.isDark ? const Color(0xFFA8C8B5) : const Color(0xFF2F5440);
   Color get borderLight => PharmaTokens.borderLight;
   Color get borderDark => PharmaTokens.borderDark;
   Color get borderGold => PharmaTokens.borderGold;
@@ -623,7 +658,8 @@ class PharmaTokensHelper {
       PharmaTokens.bodyMedium.copyWith(color: textPrimary);
   TextStyle get fieldHelper =>
       PharmaTokens.bodySmall.copyWith(color: textSecondary);
-  TextStyle get fieldError => PharmaTokens.bodySmall.copyWith(color: danger);
+  TextStyle get fieldError =>
+      PharmaTokens.bodySmall.copyWith(color: dangerText);
   TextStyle get tableHeader => PharmaTokens.labelMedium
       .copyWith(color: textSecondary, fontFamily: PharmaTokens.fontFamily);
   TextStyle get tableCell =>
@@ -631,7 +667,8 @@ class PharmaTokensHelper {
   TextStyle get tableCellNumeric => PharmaTokens.bodyMedium.copyWith(
         color: textPrimary,
         fontFeatures: const [FontFeature.tabularFigures()],
-        fontFamily: 'Roboto Mono',
+        fontFamily: PharmaTokens.fontFamily,
+        fontFamilyFallback: PharmaTokens.fontFamilyFallbacks,
       );
   TextStyle get badge => PharmaTokens.badge;
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'colors.dart';
+import 'design_tokens.dart';
 
 /// Thèmes PHARMA+ v4 — Nouvelle identité visuelle
 /// Thème clair : marbre gris argent (silver) + texte foncé (inkDark)
@@ -29,8 +30,7 @@ class AppTheme {
         isDark ? const Color(0xFFB9C2C9) : AppColors.inkDarkLight;
 
     // Accent : vert sauge dans les deux thèmes
-    final accent = AppColors.sageGreen;
-    final accentDark = AppColors.sageGreenDark;
+    const accent = AppColors.sageGreen;
 
     final scheme = ColorScheme.fromSeed(
       seedColor: accent,
@@ -48,21 +48,16 @@ class AppTheme {
       brightness: brightness,
       colorScheme: scheme,
       scaffoldBackgroundColor: bgColor,
-      // Police officielle PHARMA+ : Times New Roman (« New Roman gras »),
-      // titres en gras via textTheme ci-dessous.
-      fontFamily: 'Times New Roman',
-      fontFamilyFallback: const [
-        'Georgia',
-        'Times',
-        'serif',
-        'Arial',
-        'Noto Sans Arabic'
-      ],
+      // Police officielle PHARMA+ : source unique `PharmaTokens` (Times New
+      // Roman + fallbacks), partagée avec design_tokens.dart et les widgets
+      // partagés (audit Session 3 : cohérence typographique).
+      fontFamily: PharmaTokens.fontFamily,
+      fontFamilyFallback: PharmaTokens.fontFamilyFallbacks,
       textTheme: (isDark ? ThemeData.dark() : ThemeData.light())
           .textTheme
           .apply(
-            fontFamily: 'Times New Roman',
-            fontFamilyFallback: const ['Georgia', 'Times', 'serif'],
+            fontFamily: PharmaTokens.fontFamily,
+            fontFamilyFallback: PharmaTokens.fontFamilyFallbacks,
             bodyColor: textColor,
             displayColor: textColor,
           )
@@ -118,13 +113,13 @@ class AppTheme {
           color: isDark ? const Color(0xFF8A95A0) : AppColors.inkDarkLight,
           fontSize: 14,
           fontWeight: FontWeight.w500,
-          fontFamily: 'Times New Roman',
+          fontFamily: PharmaTokens.fontFamily,
         ),
         labelStyle: TextStyle(
           color: isDark ? const Color(0xFFB9C2C9) : AppColors.inkDark,
           fontSize: 14,
           fontWeight: FontWeight.w600,
-          fontFamily: 'Times New Roman',
+          fontFamily: PharmaTokens.fontFamily,
         ),
         prefixIconColor: isDark ? AppColors.silver : AppColors.inkDarkLight,
         suffixIconColor: isDark ? AppColors.silver : AppColors.inkDarkLight,
@@ -175,15 +170,13 @@ class AppTheme {
       ),
       navigationRailTheme: NavigationRailThemeData(
         backgroundColor: isDark ? AppColors.graphite : AppColors.silver,
-        selectedIconTheme: IconThemeData(color: accent),
+        selectedIconTheme: const IconThemeData(color: accent),
         selectedLabelTextStyle: TextStyle(
-          color: AppColors.inkDark,
+          color: textColor,
           fontWeight: FontWeight.w700,
         ),
-        unselectedIconTheme:
-            IconThemeData(color: isDark ? Colors.white60 : Colors.black54),
-        unselectedLabelTextStyle:
-            TextStyle(color: isDark ? Colors.white60 : Colors.black54),
+        unselectedIconTheme: IconThemeData(color: mutedColor),
+        unselectedLabelTextStyle: TextStyle(color: mutedColor),
         indicatorColor: accent.withValues(alpha: 0.18),
       ),
       drawerTheme: DrawerThemeData(

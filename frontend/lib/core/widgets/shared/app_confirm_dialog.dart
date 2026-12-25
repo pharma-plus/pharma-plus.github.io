@@ -408,8 +408,9 @@ class AppErrorDialog extends StatelessWidget {
               child: SelectableText(
                 details!,
                 style: tokens.bodySmall.copyWith(
-                  color: isDark ? tokens.textTertiary : tokens.textDisabled,
-                  fontFamily: 'Roboto Mono',
+                  color: tokens.textSecondary,
+                  fontFamily: PharmaTokens.fontFamily,
+                  fontFamilyFallback: PharmaTokens.fontFamilyFallbacks,
                   fontSize: tokens.fontSizeXs,
                 ),
               ),
