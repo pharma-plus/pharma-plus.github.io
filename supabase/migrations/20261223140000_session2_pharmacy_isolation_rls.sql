@@ -132,14 +132,13 @@ DECLARE
   v_sub_text text;
   v_sub uuid;
   v_email text;
+  v_email_verified_text text;
+  v_email_verified boolean;
   v_by_id public.users%ROWTYPE;
   v_by_email public.users%ROWTYPE;
   v_profile public.users%ROWTYPE;
 BEGIN
-  -- Résolution miroir de l'Edge pharma-api (computeVerified) :
-  --   1) claim `sub` (auth.uid) dans public.users.id ;
-  --   2) sinon email vérifié du JWT dans public.users.email (insensible casse) ;
-  --   3) cohérence id/email obligatoire (decideLoginProfile IDENTITY_MISMATCH).
+  -- Identite Auth (source primaire): sub / auth.uid()
   v_sub_text := nullif(pg_catalog.btrim(coalesce(auth.jwt() ->> 'sub', '')), '');
   IF v_sub_text IS NOT NULL
      AND v_sub_text ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
@@ -152,6 +151,11 @@ BEGIN
   v_email := pg_catalog.lower(
     nullif(pg_catalog.btrim(coalesce(auth.jwt() ->> 'email', '')), '')
   );
+  v_email_verified_text := pg_catalog.lower(
+    nullif(pg_catalog.btrim(coalesce(auth.jwt() ->> 'email_verified', '')), '')
+  );
+  v_email_verified := v_email_verified_text IN ('true', 't', '1', 'yes')
+    OR nullif(pg_catalog.btrim(coalesce(auth.jwt() ->> 'email_confirmed_at', '')), '') IS NOT NULL;
 
   IF v_sub IS NOT NULL THEN
     SELECT u.* INTO v_by_id
@@ -160,7 +164,8 @@ BEGIN
      LIMIT 1;
   END IF;
 
-  IF v_email IS NOT NULL THEN
+  -- Fallback email uniquement quand l'email JWT est explicitement verifie.
+  IF v_email IS NOT NULL AND v_email_verified THEN
     SELECT u.* INTO v_by_email
       FROM public.users u
      WHERE pg_catalog.lower(u.email::text) = v_email
@@ -170,7 +175,7 @@ BEGIN
   IF v_by_id.id IS NOT NULL
      AND v_by_email.id IS NOT NULL
      AND v_by_id.id <> v_by_email.id THEN
-    RETURN NULL;
+    RETURN NULL; -- incoherence id/email
   END IF;
 
   IF v_by_id.id IS NOT NULL THEN
@@ -181,15 +186,34 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  -- Email du profil obligatoirement identique à l'email vérifié du jeton.
+  -- Email du profil doit correspondre au JWT quand un email est present.
   IF v_email IS NOT NULL
      AND pg_catalog.lower(coalesce(v_profile.email::text, '')) <> v_email THEN
     RETURN NULL;
   END IF;
 
-  -- Tout compte non actif (inactive/locked) est refusé.
+  -- Si resolution par email uniquement, exiger email verifie.
+  IF v_by_id.id IS NULL AND v_by_email.id IS NOT NULL AND NOT v_email_verified THEN
+    RETURN NULL;
+  END IF;
+
+  -- Tout compte non actif (inactive/locked) est refuse.
   IF coalesce(v_profile.status, '') <> 'active' THEN
     RETURN NULL;
+  END IF;
+
+  -- Compte non super-admin sans pharmacie active/trial: refus.
+  IF v_profile.is_super_admin IS NOT TRUE THEN
+    IF v_profile.pharmacy_id IS NULL THEN
+      RETURN NULL;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM public.pharmacies p
+       WHERE p.id = v_profile.pharmacy_id
+         AND p.status IN ('active', 'trial')
+    ) THEN
+      RETURN NULL;
+    END IF;
   END IF;
 
   RETURN v_profile.id;

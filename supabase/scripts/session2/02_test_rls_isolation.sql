@@ -55,11 +55,13 @@ DECLARE
   v_email_susp_pharm text := 's2test-susppharm-' || v_tag || '@example.invalid';
   v_perm_read text := 's2test:read';
   v_perm_write text := 's2test:write';
+  v_perm_nowrite text := 's2test:nowrite';
 BEGIN
   -- Permissions de test (catalogue global hors périmètre RLS Session 2)
   INSERT INTO public.permissions (code, name, module)
   VALUES (v_perm_read, 'S2 test read', 's2test'),
-         (v_perm_write, 'S2 test write', 's2test')
+         (v_perm_write, 'S2 test write', 's2test'),
+         (v_perm_nowrite, 'S2 test nowrite', 's2test')
   ON CONFLICT (code) DO NOTHING;
 
   -- Rôles système globaux existants ou créés pour le test
@@ -170,7 +172,9 @@ BEGIN
   INSERT INTO public.role_permissions (role_id, permission_code) VALUES
     (v_role_a_custom, v_perm_read),
     (v_role_b_custom, v_perm_read),
-    (v_role_global_test, v_perm_write)
+    (v_role_global_test, v_perm_write),
+    (v_role_admin, v_perm_read),
+    (v_role_admin, v_perm_write)
   ON CONFLICT DO NOTHING;
 
   -- Exposition des fixtures via GUC locaux à la transaction
@@ -200,6 +204,7 @@ BEGIN
   PERFORM set_config('s2test.super_admin_email', v_super_admin_email, true);
   PERFORM set_config('s2test.perm_read', v_perm_read, true);
   PERFORM set_config('s2test.perm_write', v_perm_write, true);
+  PERFORM set_config('s2test.perm_nowrite', v_perm_nowrite, true);
 
   RAISE NOTICE 'FIXTURES Session2 pretes (transaction annulee en fin de script)';
 END $$;
@@ -727,14 +732,14 @@ BEGIN
   SELECT count(*) INTO v_count FROM public.user_sessions;
   IF v_count <> 0 THEN RAISE EXCEPTION 'T09 FAIL: utilisateur inactif voit % sessions', v_count; END IF;
 
-  -- Utilisateur actif d'une pharmacie suspendue
+  -- Utilisateur actif d'une pharmacie suspendue => identite refusee (P0.2)
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', current_setting('s2test.user_susp_pharm'),
                       'email', current_setting('s2test.user_susp_pharm_email'),
                       'role', 'authenticated', 'email_verified', true)::text, true);
   PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.user_susp_pharm'), true);
-  IF public.fn_current_app_user_id() IS NULL THEN
-    RAISE EXCEPTION 'T09 FAIL: user actif de pharmacie suspendue non resolu';
+  IF public.fn_current_app_user_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'T09 FAIL: user actif de pharmacie suspendue ne doit pas etre resolu';
   END IF;
   IF public.fn_current_user_pharmacy_id() IS NOT NULL THEN
     RAISE EXCEPTION 'T09 FAIL: pharmacie suspendue accorde un perimetre';
@@ -743,6 +748,16 @@ BEGIN
   IF v_count <> 0 THEN RAISE EXCEPTION 'T09 FAIL: pharmacie suspendue voit % users', v_count; END IF;
   SELECT count(*) INTO v_count FROM public.audit_logs;
   IF v_count <> 0 THEN RAISE EXCEPTION 'T09 FAIL: pharmacie suspendue voit % audits', v_count; END IF;
+
+  -- P0.2: fallback email NON verifie refuse (sub inconnu)
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', '00000000-0000-0000-0000-000000000000',
+                      'email', current_setting('s2test.user_a_email'),
+                      'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000000', true);
+  IF public.fn_current_app_user_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'T09 FAIL: fallback email non verifie ne doit pas etre resolu';
+  END IF;
 
   RAISE NOTICE 'T09 PASS: comptes sans pharmacie / inactifs / pharmacie suspendue bloques';
 END $$;
