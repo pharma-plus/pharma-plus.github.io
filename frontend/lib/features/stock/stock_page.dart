@@ -10,6 +10,8 @@ import '../../core/utils/format.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/barcode_scanner.dart';
 import '../../core/widgets/glass_card.dart';
+import '../../core/widgets/product_art.dart';
+import '../../core/widgets/product_image_status.dart';
 import '../../core/widgets/shared.dart';
 import '../shell/shell_nav.dart';
 import 'stock_logic.dart';
@@ -102,11 +104,7 @@ class _StockPageState extends State<StockPage> {
         'select': 'id,medication_id,lot_number,expiry_date',
         'order': 'expiry_date.asc',
       }),
-      ApiClient.instance.get('/catalog/medications', query: {
-        'limit': 1000,
-        'select':
-            'id,name,dosage,form,laboratory_name,price_sale,reorder_level,barcode_ean13',
-      }),
+      _fetchStockMedications(),
     ]);
     if (!mounted) return;
     final balances = results[0];
@@ -162,6 +160,8 @@ class _StockPageState extends State<StockPage> {
         'medication_name': med?['name'] ?? '—',
         'med_detail': detailParts.join(' · '),
         'barcode_ean13': med?['barcode_ean13'],
+        'photo_url': med?['photo_url'],
+        'image_status': med?['image_status'],
         'reorder_level': _number(med?['reorder_level']),
         'price_sale': price,
         'lot_number': lot?['lot_number'],
@@ -185,6 +185,43 @@ class _StockPageState extends State<StockPage> {
       _canEdit = auth.isSuperAdmin || auth.permissions.contains('stock:edit');
       _loading = false;
     });
+  }
+
+  /// Charge les médicaments du stock avec photo + statut Session 3.
+  /// `image_status` est une colonne additive : si la migration n'est pas
+  /// encore appliquée (erreur de colonne inconnue), on retente sans elle et
+  /// les vignettes restent en visuel neutre « Photo non disponible ».
+  Future<ApiResult<dynamic>> _fetchStockMedications() async {
+    const baseSelect = 'id,name,dosage,form,laboratory_name,price_sale,'
+        'reorder_level,barcode_ean13,photo_url';
+    const legacySelect = 'id,name,dosage,form,laboratory_name,price_sale,'
+        'reorder_level,barcode_ean13';
+    final withStatus = await ApiClient.instance.get('/catalog/medications',
+        query: {'limit': 1000, 'select': '$baseSelect,image_status'});
+    if (withStatus.success) return withStatus;
+    final withoutStatus = await ApiClient.instance.get('/catalog/medications',
+        query: {'limit': 1000, 'select': baseSelect});
+    if (withoutStatus.success) return withoutStatus;
+    // Dernier repli compatible avant même l'existence de photo_url : le
+    // stock doit toujours charger, avec visuel neutre sans photo.
+    return ApiClient.instance.get('/catalog/medications',
+        query: {'limit': 1000, 'select': legacySelect});
+  }
+
+  /// Statut photo sûr : toute valeur absente/inconnue est traitée comme
+  /// `missing` (jamais de photo affichée sans preuve `verified`).
+  String _photoStatusOf(Map<String, dynamic> row) {
+    final raw = row['image_status'];
+    return raw is String && ProductImageStatus.isValid(raw)
+        ? raw
+        : ProductImageStatus.missing;
+  }
+
+  String? _photoUrlOf(Map<String, dynamic> row) {
+    final raw = row['photo_url'];
+    if (raw is! String) return null;
+    final url = raw.trim();
+    return url.isEmpty ? null : url;
   }
 
   StockStatus _statusOf(Map<String, dynamic> row) => computeStockStatus(
@@ -258,6 +295,14 @@ class _StockPageState extends State<StockPage> {
             ),
             for (final m in matches)
               ListTile(
+                leading: ProductThumb(
+                  art: ProductArt.generic,
+                  image: _photoUrlOf(m),
+                  status: _photoStatusOf(m),
+                  tint: AppColors.sageGreen,
+                  size: 28,
+                  semanticLabel: '${m['medication_name'] ?? ''}',
+                ),
                 title: Text('${m['medication_name']}'),
                 subtitle: Text(
                     'Lot ${m['lot_number'] ?? '—'} · ${Fmt.number(_number(m['available']))} u.'),
@@ -853,11 +898,30 @@ class _StockPageState extends State<StockPage> {
             children: [
               _cell(
                 medW,
-                Text('${item['medication_name'] ?? '—'}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 12.5)),
+                Row(
+                  children: [
+                    ProductThumb(
+                      art: ProductArt.generic,
+                      image: _photoUrlOf(item),
+                      status: _photoStatusOf(item),
+                      tint: AppColors.sageGreen,
+                      size: 32,
+                      semanticLabel: '${item['medication_name'] ?? ''}',
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Tooltip(
+                        message: '${item['medication_name'] ?? '—'}',
+                        waitDuration: const Duration(milliseconds: 500),
+                        child: Text('${item['medication_name'] ?? '—'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w700, fontSize: 12.5)),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               _cell(
                 TableColumnWidths.width(TableColumnType.description),
@@ -981,20 +1045,38 @@ class _StockPageState extends State<StockPage> {
             child: Row(
               children: [
                 _StatusDot(status: status),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
+                ProductThumb(
+                  art: ProductArt.generic,
+                  image: _photoUrlOf(item),
+                  status: _photoStatusOf(item),
+                  tint: AppColors.sageGreen,
+                  size: 34,
+                  semanticLabel: '${item['medication_name'] ?? ''}',
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('${item['medication_name'] ?? '—'}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w700)),
-                      Text(detail.isEmpty ? '—' : detail,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 12, color: AppColors.textMuted)),
+                      Tooltip(
+                        message: '${item['medication_name'] ?? '—'}',
+                        waitDuration: const Duration(milliseconds: 500),
+                        child: Text('${item['medication_name'] ?? '—'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                const TextStyle(fontWeight: FontWeight.w700)),
+                      ),
+                      Tooltip(
+                        message: detail.isEmpty ? '—' : detail,
+                        waitDuration: const Duration(milliseconds: 500),
+                        child: Text(detail.isEmpty ? '—' : detail,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 12, color: AppColors.textMuted)),
+                      ),
                       if (item['expiry_date'] != null)
                         Text(
                             '${S.t('expiryShort', locale)} ${Fmt.shortDate(DateTime.tryParse('${item['expiry_date']}'))}',

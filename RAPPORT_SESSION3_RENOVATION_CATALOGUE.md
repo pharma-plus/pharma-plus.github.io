@@ -1,6 +1,6 @@
 # RAPPORT SESSION 3 — Rénovation professionnelle intégrale + Catalogue médicaments intelligent
 
-- **Date** : 2026-12-25
+- **Date** : 2026-12-27 (extension photos Stock + point de vente et correction Suspendre/Reprendre)
 - **Worktree isolé** : `C:\Users\Merouan\Documents\Default Project\pharma-maroc-gold-session3`
 - **Branche** : `feat/session3-renovation-catalogue` (créée depuis `main @ e08bd25323a232c29483c1c4ec84732fee6c610c`)
 - **Dépôt principal non touché** (WIP Session 2 préservé).
@@ -39,6 +39,8 @@ Contraintes structurantes : `supabase/functions/pharma-api/index.ts` réservé S
 | 12 | API Edge | `pharma-api/index.ts` | `catalog_image_stats()` / `catalog_image_history` / vue non exposés ; fichier réservé Session 2 | `supabase/functions/pharma-api/index.ts` | Blocante (partielle) | Demande d'accord ciblée aux 2 peers : 1 accord conditionnel, **1 refus motivé** (P0 Session 2 actif sur le fichier) → **aucune édition**. Fallback : stats recalculées par GET paginé réel (`select=id,image_status`), historique via champs de la ligne ; limite documentée | Non modifié (contourné partiellement) | Messages peers + code fallback testé |
 | 13 | Modules hors périmètre | POS, stock, achats, ventes, etc. | Non audités/renovés intégralement | — | — | Hors périmètre accordé (réservé Session 2 / autres sessions) ; signalé comme limite | Non traité | Accord coordination |
 | 14 | Photos réelles | Données production | Aucune extraction AMMPS/photo réelle, aucune vérification humaine | — | Blocante | Interdiction d'inventer : **0 photo vérifiée**, pipeline prêt, migration non appliquée | À faire (staging) | Compteur ci-dessous |
+| 15 | Stock | `stock_page.dart` | Aucune photo produit dans le tableau, les cartes mobiles et le dialogue de choix ; requête catalogue sans `photo_url`/`image_status` | `frontend/lib/features/stock/stock_page.dart` | Moyenne | Requête avec `photo_url,image_status` + repli sans `image_status` puis sans `photo_url` (compat pré-migration) ; statut inconnu/absent → `missing` ; vignettes `ProductThumb` (tableau 32 px, mobile 34 px, dialogue 28 px) ; jamais de photo non `verified` | Corrigé (accord peer) | 2 tests UI + log `session3_stock_tests.log` |
+| 16 | Point de vente | `pos_page.dart` (patch isolé) | Aucune photo produit dans la recherche, le panier et la fiche rapide ; **bouton Suspendre cassé** (`_holdCart` sauvegardait sans recharger `_heldSales` → aucune vente suspendue visible/repreneable avant redémarrage) ; double-clic possible, doublons de lignes et perte photo/statut à la reprise, écrasement de suspensions concurrentes | `frontend/lib/features/pos/pos_page.dart` | Critique (ventes suspendues) | Patch isolé (branche dédiée `feat/session3-pos-photos-suspend`, **non mergé** dans session3 car `pos_page.dart`/`pos_models.dart` réservés Session 2) : `_PosProductThumb` (thème sombre forcé, `verified` seulement), vignettes recherche/panier/fiche rapide, garde `_holding`, rechargement immédiat `_loadHeld()` après suspension, fusion des lignes à la reprise, relecture préfs avant suppression, conservation `photo_url`/`image_status`, panneau « VENTES SUSPENDUES (n) » détaillé (tooltip) ; bouton `_PosButton` rendu responsive (libellé réduit, plus de débordement 20 px) | Corrigé dans patch isolé, intégration en attente Session 2 | 1 test widget dédié + log `pos_photo_test4.log` |
 
 ---
 
@@ -66,6 +68,19 @@ Contraintes structurantes : `supabase/functions/pharma-api/index.ts` réservé S
   - édition : `PATCH`, champs additifs conditionnels à la détection de migration ;
   - filtre « Photo » et bouton « Contrôle des photos » ;
   - détection `_imageWorkflowSupported` : avant migration, l'application fonctionne exactement comme avant (aucun champ inconnu envoyé, aucun filtre photo).
+
+### 3.3 Stock — photos produit adaptées (`frontend/lib/features/stock/stock_page.dart`, commit sur session3)
+- Accord de coordination obtenu auprès du peer `Merouan-4e12` (worktree isolé, ajout purement additif UI) ; l'autre peer ne modifie pas ce fichier.
+- `_fetchStockMedications()` : 3 niveaux de repli — `select=...,photo_url,image_status` → sans `image_status` (PostgREST 400 pré-migration) → sans `photo_url` (ultra-compat) ; le stock charge toujours.
+- `_photoStatusOf(row)` : statut absent ou inconnu → `missing` ; `_photoUrlOf(row)` : URL vide/non textuelle → `null`.
+- `ProductThumb` intégré : 32 px dans la cellule Médicament du tableau (en-tête aligné), 34 px dans les cartes mobiles, 28 px dans le dialogue de choix ; tooltip nom complet ; aucune photo `photo_url` affichée sans statut `verified`.
+
+### 3.4 Point de vente — photos + Suspendre/Reprendre (patch isolé, branche `feat/session3-pos-photos-suspend`, commit `34e3892`)
+- Refus des deux peers de modifier `pos_page.dart` / `pos_models.dart` sur la branche session3 (WIP Session 2 actif) → **Option C** : patch/diff séparé dans un worktree détaché, poussé sur une branche dédiée, **non mergé dans session3**.
+- Photos : `_PosProductThumb` force un thème sombre (contraste POS), passe par `ProductImageStatus.normalize` et `ProductThumb` (seule une photo `verified` s'affiche, visuel neutre sinon) ; vignettes dans les résultats de recherche (28 px), les lignes du panier (28 px, tooltip nom), la fiche rapide (64 px, avec `SafeArea` + scroll) ; en-tête tableau aligné sur la vignette.
+- **Cause racine du bug Suspendre** : `_holdCart` sauvegardait dans `SharedPreferences` (`pmg_pos_held_sales`) sans appeler `_loadHeld()` ; `_heldSales` restait vide → pas de bouton « Reprendre » avant redémarrage. Correction : `_loadHeld()` appelé après sauvegarde (la vente suspendue apparaît immédiatement dans « VENTES SUSPENDUES (n) »).
+- Défauts voisins corrigés : garde `_holding` anti double-clic, ID unique `H<microsecondes>`, `_loadHeld` remet `[]` si clé absente, `_resumeHeld` vérifie `mounted`, fusionne les lignes d'un même médicament, relit les préférences avant suppression (pas d'écrasement d'une suspension concurrente), restaure `photo_url`/`image_status` ; panneau détaillé avec résumé `qté · produits · date` et tooltip `Nom × qty` complet.
+- Responsive : `_PosButton` enveloppe le libellé dans `Flexible` + `FittedBox(scaleDown)` (supprime un overflow 20 px aux largeurs intermédiaires, sans masquer le texte).
 
 ---
 
@@ -527,6 +542,10 @@ COMMIT;
 | Analyse statique globale | `flutter analyze --no-fatal-infos --no-fatal-warnings` | **0 erreur** (avertissements/infos préexistants) | console |
 | Suite Flutter complète | `flutter test` | **388 passés / 9 ignorés / 11 échecs** — les 11 échecs sont **préexistants sur main e08bd25** (reproduits à l'identique sur worktree baseline : 27 passés / 11 échecs sur les 3 mêmes fichiers : 9 captures sales_phase4, 1 calcul TVA calculations_edge, 1 calcul widget_test) | `session3_flutter_test.log` |
 | Build web release | `flutter build web --release` | **OK** — `Built build\web` (avertissements wasm pré-lib préexistants) | console |
+| Tests Stock + UI (extension) | `flutter test test/stock_table_ui_test.dart test/stock_logic_test.dart` | **20 passés / 0 échec** (dont 2 nouveaux tests photo : repli pré-migration + visuel neutre ; statut `verified` transmis / statut inconnu → `missing`) | `session3_stock_tests.log` |
+| Analyse ciblée Stock | `flutter analyze lib/features/stock/stock_page.dart` | **No issues found!** | console |
+| Test POS isolé (photos + suspension/reprise) | `flutter test test/pos_photo_held_test.dart` (worktree patch) | **1 passé / 0 échec** — vérifie vignettes neutre/vérifiée, suspension de 2 ventes visibles immédiatement, reprise séquentielle, panier restauré, préfs vidées | `pos_photo_test4.log` |
+| Analyse ciblée POS | `flutter analyze lib/features/pos/pos_page.dart test/pos_photo_held_test.dart` (worktree patch) | **0 erreur** (3 infos `prefer_const_constructors` préexistantes du fichier) | console |
 | Tests RLS réels sur Supabase | — | **NON EXÉCUTÉ** (staging inactif, production NO-GO) | blocage documenté |
 
 Couverture des tests Session 3 :
@@ -560,8 +579,10 @@ Couverture des tests Session 3 :
   - `supabase/scripts/session3/catalog_images_rollback.sql` (nouveau)
   - `supabase/tests/session3/catalog_images_test.ts` (nouveau)
   - `RAPPORT_SESSION3_RENOVATION_CATALOGUE.md`
-- Logs complets : `C:\Users\Merouan\AppData\Local\Temp\opencode\session3_flutter_test.log` et `session3_deno_test.log`.
+- Logs complets : `C:\Users\Merouan\AppData\Local\Temp\opencode\session3_flutter_test.log` et `session3_deno_test.log` ; extension : `session3_stock_tests.log`, `pos_photo_test4.log`.
 - Commit local : 36054088047d78b8596a10cab077965e6f2cdf2d (commit 1 : code + tests + migration ; commit 2 : ce rapport) ; push/PR : **branche poussée** sur origin/feat/session3-renovation-catalogue ; PR non créée automatiquement (gh absent) — URL manuelle : https://github.com/pharma-plus/pharma-plus.github.io/pull/new/feat/session3-renovation-catalogue.
+- Extension Stock + rapport : commit ciblé sur `feat/session3-renovation-catalogue` (`stock_page.dart`, `stock_table_ui_test.dart`, ce rapport).
+- Extension POS (patch séparé, Option C) : branche `feat/session3-pos-photos-suspend` poussée sur origin (commit `34e3892`, `pos_page.dart` + `test/pos_photo_held_test.dart`), patch : `C:\Users\Merouan\AppData\Local\Temp\opencode\session3-pos-photos-suspend.patch` ; PR manuelle : https://github.com/pharma-plus/pharma-plus.github.io/pull/new/feat/session3-pos-photos-suspend ; **non intégré** dans session3 (réconciliation Session 2 requise).
 
 ---
 
@@ -573,10 +594,10 @@ Couverture des tests Session 3 :
 | Coordination | 10 % | 100 % | 10,0 | Worktree isolé, messages peers, accords de périmètre, refus index.ts respecté |
 | Audit | 15 % | 80 % | 12,0 | Audit réel thème/shared/catalogue/BDD/API + matrice 14 lignes ; modules hors périmètre non audités (accord) |
 | Composants communs | 20 % | 55 % | 11,0 | Typo unifiée, contrastes AA, `ProductThumb` workflow photo, `AppConfirmDialog` ; autres composants partagés non refondus en profondeur |
-| Modules | 20 % | 35 % | 7,0 | Module catalogue rénové (tableau/mobile/fiche/formulaire/édition PATCH) ; autres modules réservés/hors périmètre |
-| Catalogue + photos | 20 % | 55 % | 11,0 | Migration, workflow, UI admin, garde-fous, fallback stats ; **aucune photo réelle vérifiée**, migration non appliquée, routes Edge non exposées |
-| Tests + preuves | 15 % | 80 % | 12,0 | 27 tests Flutter + 12 tests Deno + analyze 0 erreur + suite complète + build ; pas de tests RLS/staging réels |
-| **TOTAL** | **100 %** | — | **63,0 %** | Arrondi honnête : ~63 % |
+| Modules | 20 % | 45 % | 9,0 | Catalogue rénové + **Stock rénové avec vignettes** (commit session3) + **POS : vignettes et Suspendre/Reprendre corrigés en patch isolé** (intégration en attente Session 2) ; autres modules réservés/hors périmètre |
+| Catalogue + photos | 20 % | 57 % | 11,4 | Migration, workflow, UI admin, garde-fous, fallback stats ; photos affichées de façon adaptée en catalogue/stock/POS (patch) ; **aucune photo réelle vérifiée**, migration non appliquée, routes Edge non exposées |
+| Tests + preuves | 15 % | 84 % | 12,6 | 27 tests Flutter catalogue + 12 tests Deno + 20 tests Stock/UI + 1 test POS + analyze 0 erreur + suite complète + build ; pas de tests RLS/staging réels |
+| **TOTAL** | **100 %** | — | **66,0 %** | Arrondi honnête : ~66 % |
 
 ### 8.2 Ventilation par nature
 | Nature | Avancement | Détail |
@@ -595,14 +616,14 @@ Couverture des tests Session 3 :
 2. **Staging (`fsonhwzqkxbpltbwkgvz`) inactif** (DNS KO) → pas de validation staging possible.
 3. **`supabase/functions/pharma-api/index.ts` réservé Session 2** : accord conditionnel d'un peer + refus motivé de l'autre (P0 actif) → routes `catalog/images/stats` et `catalog/images/history` non ajoutées ; RPC/vue/historique créés en base mais non exposés à l'UI.
 4. **Aucune photo réelle vérifiée** : pas d'accès DB prod, pas d'extraction AMMPS exécutée, pas de stockage fichier exposé → import par URL uniquement, 0 photo validée.
-5. **Autres modules non rénovés** (POS, stock, ventes, achats…) : hors périmètre accordé Session 2/autres sessions.
-6. **PR/CI** : branche poussée sur `origin/feat/session3-renovation-catalogue` ; PR non ouverte automatiquement (`gh` CLI absent) → à créer via https://github.com/pharma-plus/pharma-plus.github.io/pull/new/feat/session3-renovation-catalogue ; aucune CI distante vérifiée depuis ce poste.
+5. **Autres modules non rénovés** (POS, ventes, achats…) : POS traité uniquement en patch isolé ; `pos_page.dart` et `pos_models.dart` restent verrouillés par le WIP Session 2 (refus des peers) → **réconciliation Session 2 obligatoire** avant merge (unifier `_cart.total` → `_cart.totals.total` et reprendre `pos_photo_held_test.dart`), puis retirer le patch du worktree temporaire.
+6. **PR/CI** : branche poussée sur `origin/feat/session3-renovation-catalogue` ; PR non ouverte automatiquement (`gh` CLI absent) → à créer via https://github.com/pharma-plus/pharma-plus.github.io/pull/new/feat/session3-renovation-catalogue ; branche patch POS `feat/session3-pos-photos-suspend` poussée (PR séparée ou cherry-pick après Session 2) ; aucune CI distante vérifiée depuis ce poste.
 
 ---
 
 ## 10. STATUT FINAL
 
-**`TESTÉ LOCALEMENT`** — code livré et testé localement (27 tests Flutter, 12 tests Deno, analyse 0 erreur, suite complète et build web), migration SQL additive/idempotente/RLS/rollback prête mais **non appliquée**, aucune photo réelle vérifiée, aucun déploiement staging/production.
+**`TESTÉ LOCALEMENT`** — code livré et testé localement (27 tests Flutter catalogue, 12 tests Deno, 20 tests Stock/UI, 1 test POS en patch isolé, analyse 0 erreur, suite complète et build web), photos adaptées en catalogue + stock + POS (patch séparé), suspension/reprise des ventes corrigée dans le patch POS, migration SQL additive/idempotente/RLS/rollback prête mais **non appliquée**, aucune photo réelle vérifiée, aucun déploiement staging/production.
 
 ---
 
@@ -612,3 +633,5 @@ Couverture des tests Session 3 :
 2. Après accord écrit Session 2 sur `pharma-api/index.ts` : exposer `GET catalog/images/stats` (compteurs réels) et `GET catalog/images/history` (lecture scopée `pharmacy_id = pid`), puis basculer l'UI du fallback GET paginé vers ces routes et brancher l'historique détaillé.
 3. Constituer la base photos réelles : extraire les présentations depuis la source officielle AMMPS / laboratoires, remplir URL + source + snapshot identité, faire valider par un humain (statut `verified` uniquement avec preuve) ; mesurer le compteur réel `TOTAL | TROUVÉES | VÉRIFIÉES | MANQUANTES | AMBIGUËS | REJETÉES`.
 4. Après validation staging : sauvegarde production confirmée + GO explicite Production avant migration/déploiement ; construire l'artefact web et suivre la CI/PR.
+5. **Réconcilier le patch POS avec Session 2** (branche `feat/session3-pos-photos-suspend` ou fichier `session3-pos-photos-suspend.patch`) : appliquer sur le `pos_page.dart` de Session 2 une fois stabilisé, résoudre l'unification `_cart.total` → `_cart.totals.total`, relancer `test/pos_photo_held_test.dart` et la suite complète, puis fermer le worktree temporaire.
+6. **Vérifier en staging les photos Stock/POS** : appliquer la migration, vérifier qu'une ligne `needs_review`/`missing` conserve le visuel neutre et qu'une ligne `verified` affiche la photo dans catalogue, stock et POS (dont reprise depuis une vente suspendue).

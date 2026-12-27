@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import 'package:pharma_maroc_gold/core/services/auth_store.dart';
 import 'package:pharma_maroc_gold/core/theme/colors.dart';
+import 'package:pharma_maroc_gold/core/widgets/product_art.dart';
 import 'package:pharma_maroc_gold/features/shell/app_side_menu.dart';
 import 'package:pharma_maroc_gold/features/shell/home_shell.dart';
 import 'package:pharma_maroc_gold/features/shell/shell_nav.dart';
@@ -25,6 +26,9 @@ import 'package:pharma_maroc_gold/features/stock/stock_page.dart';
 const _rowCount = 30;
 
 HttpOverrides? _previousOverrides;
+
+/// Surcharge optionnelle pour les tests photo (Session 3).
+(String, int) Function(Uri url)? _catalogOverride;
 
 class _FakeHttpOverrides extends HttpOverrides {
   @override
@@ -81,7 +85,10 @@ String _medsJson() {
   final path = url.path;
   if (path.endsWith('/stock/balances')) return (_balancesJson(), 200);
   if (path.endsWith('/stock/lots')) return (_lotsJson(), 200);
-  if (path.endsWith('/catalog/medications')) return (_medsJson(), 200);
+  if (path.endsWith('/catalog/medications')) {
+    if (_catalogOverride != null) return _catalogOverride!(url);
+    return (_medsJson(), 200);
+  }
   if (path.endsWith('/dashboard/overview')) {
     return (jsonEncode({'data': <String, dynamic>{}}), 200);
   }
@@ -352,12 +359,14 @@ void main() {
 
   setUp(() {
     AuthStore.instance.unlock();
+    _catalogOverride = null;
     _previousOverrides = HttpOverrides.current;
     HttpOverrides.global = _FakeHttpOverrides();
   });
 
   tearDown(() {
     HttpOverrides.global = _previousOverrides;
+    _catalogOverride = null;
     AuthStore.instance.unlock();
   });
 
@@ -622,6 +631,128 @@ void main() {
     expect(opened, isTrue);
 
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'Stock photo : pré-migration (image_status inconnu) → repli sans erreur, visuel neutre',
+      (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var statusSelectRejected = false;
+    _catalogOverride = (url) {
+      final select = url.queryParameters['select'] ?? '';
+      if (select.contains('image_status')) {
+        statusSelectRejected = true;
+        return (jsonEncode({'error': {'message': 'column image_status does not exist'}}), 400);
+      }
+      return (
+        jsonEncode({
+          'data': [
+            {
+              'id': 'm1',
+              'name': 'Med 01',
+              'dosage': '500 mg',
+              'form': 'Comprimé',
+              'laboratory_name': 'Labo 01',
+              'price_sale': 12.0,
+              'reorder_level': 5,
+              'barcode_ean13': '611123456780',
+              // photo_url existante mais AUCUN statut : ne doit jamais s'afficher.
+              'photo_url': 'https://exemple.test/non-verifiee.jpg',
+            },
+            {
+              'id': 'm2',
+              'name': 'Med 02',
+              'dosage': '1 g',
+              'form': 'Comprimé',
+              'laboratory_name': 'Labo 02',
+              'price_sale': 20.0,
+              'reorder_level': 5,
+              'barcode_ean13': '611123456781',
+              'photo_url': 'https://exemple.test/non-verifiee-2.jpg',
+            },
+          ],
+        }),
+        200,
+      );
+    };
+    await _pumpStock(tester, const Size(1024, 768));
+    expect(statusSelectRejected, isTrue,
+        reason: 'la requête avec image_status est tentée puis rejouée sans elle');
+    expect(find.text('Med 01'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    final thumbs = tester
+        .widgetList<ProductThumb>(find.descendant(
+          of: find.byType(StockPage),
+          matching: find.byType(ProductThumb),
+        ))
+        .toList();
+    expect(thumbs, isNotEmpty);
+    for (final t in thumbs) {
+      expect(t.status, 'missing',
+          reason: 'sans image_status, le statut par défaut est missing');
+      expect(t.size, 32);
+    }
+    expect(
+        find.descendant(
+          of: find.byType(StockPage),
+          matching: find.byType(Image),
+        ),
+        findsNothing,
+        reason: 'aucune photo non vérifiée affichée dans le tableau');
+  });
+
+  testWidgets('Stock photo : statut verified + URL → photo transmise à ProductThumb',
+      (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    _catalogOverride = (url) => (
+          jsonEncode({
+            'data': [
+              {
+                'id': 'm1',
+                'name': 'Med 01',
+                'dosage': '500 mg',
+                'form': 'Comprimé',
+                'laboratory_name': 'Labo 01',
+                'price_sale': 12.0,
+                'reorder_level': 5,
+                'barcode_ean13': '611123456780',
+                'photo_url': 'https://exemple.test/verifiee.jpg',
+                'image_status': 'verified',
+              },
+              {
+                'id': 'm2',
+                'name': 'Med 02',
+                'dosage': '1 g',
+                'form': 'Comprimé',
+                'laboratory_name': 'Labo 02',
+                'price_sale': 20.0,
+                'reorder_level': 5,
+                'barcode_ean13': '611123456781',
+                'photo_url': 'https://exemple.test/statut-inconnu.jpg',
+                'image_status': 'auto_validated',
+              },
+            ],
+          }),
+          200,
+        );
+    await _pumpStock(tester, const Size(1024, 768));
+    expect(find.text('Med 01'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    final thumbs = tester
+        .widgetList<ProductThumb>(find.descendant(
+          of: find.byType(StockPage),
+          matching: find.byType(ProductThumb),
+        ))
+        .toList();
+    final verified = thumbs.where((t) => t.status == 'verified').toList();
+    expect(verified, hasLength(1));
+    expect(verified.first.image, 'https://exemple.test/verifiee.jpg');
+    final unknown = thumbs.where((t) => t.image == 'https://exemple.test/statut-inconnu.jpg');
+    expect(unknown, hasLength(1));
+    expect(unknown.first.status, 'missing',
+        reason: 'un statut inconnu est normalisé en missing (jamais affiché)');
   });
 
   testWidgets('StockPage.openWith : filtre poussé + onglet 4', (tester) async {
