@@ -147,26 +147,69 @@ async function computeVerified(req: Request): Promise<VerifiedIdentity | null> {
   const payload = await verifyJWT(req);
   if (!payload) return null;
   const sub = typeof payload.sub === "string" ? payload.sub : "";
-  const email = typeof payload.email === "string" ? payload.email : "";
+  const emailRaw = typeof payload.email === "string" ? payload.email : "";
+  const email = emailRaw.trim().toLowerCase();
+  const emailVerified =
+    payload.email_verified === true ||
+    payload.email_verified === "true" ||
+    (typeof payload.email_confirmed_at === "string" && payload.email_confirmed_at.length > 0);
   const sb = verifiedClient();
-  let user: any = null;
+  let byId: any = null;
+  let byEmail: any = null;
   // Le sub du JWT Supabase (= auth.users.id) ne correspond pas forcement
   // a public.users.id : on resout par id puis par email du jeton verifie.
   if (sub && UUID_RE.test(sub)) {
     const { data } = await sb
       .from("users")
-      .select("id, pharmacy_id")
+      .select("id, pharmacy_id, email, status, is_super_admin")
       .eq("id", sub)
       .maybeSingle();
-    user = data;
+    byId = data ?? null;
   }
-  if (!user && email) {
+  // Fallback email uniquement quand l'email du JWT est explicitement verifie.
+  if (email && emailVerified) {
     const { data } = await sb
       .from("users")
-      .select("id, pharmacy_id")
+      .select("id, pharmacy_id, email, status, is_super_admin")
       .ilike("email", email)
       .maybeSingle();
-    user = data;
+    byEmail = data ?? null;
+  }
+  // Incoherence explicite id/email => refus.
+  if (byId?.id && byEmail?.id && byId.id !== byEmail.id) {
+    return { payload, user: null };
+  }
+  let user: any = byId ?? null;
+  if (!user && byEmail) {
+    user = byEmail;
+  }
+  // Si email present dans JWT, il doit correspondre au profil resolu.
+  if (
+    user && email &&
+    typeof user.email === "string" &&
+    user.email.trim().toLowerCase() !== email
+  ) {
+    return { payload, user: null };
+  }
+  // Compte inactif => refus.
+  if (user && user.status && user.status !== "active") {
+    return { payload, user: null };
+  }
+  // Pharmacie suspendue/archivee/supprimee => refus (sauf super admin).
+  if (user && user.is_super_admin !== true && user.pharmacy_id) {
+    const { data: pharm } = await sb
+      .from("pharmacies")
+      .select("id, status")
+      .eq("id", user.pharmacy_id)
+      .maybeSingle();
+    const st = typeof pharm?.status === "string" ? pharm.status : "";
+    if (!pharm?.id || !["active", "trial"].includes(st)) {
+      return { payload, user: null };
+    }
+  }
+  // Compte sans pharmacie: reserve au super admin actif.
+  if (user && user.is_super_admin !== true && !user.pharmacy_id) {
+    return { payload, user: null };
   }
   return { payload, user };
 }

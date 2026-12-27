@@ -146,7 +146,7 @@ ORDER BY p.proname;
 -- I. Dépendances éventuelles vers l'ancienne fonction de brouillon
 SELECT
     c.relname AS table_name,
-    pol.policyname,
+    pol.polname,
     pg_get_expr(pol.polqual, pol.polrelid) AS qual,
     pg_get_expr(pol.polwithcheck, pol.polrelid) AS with_check
 FROM pg_policy pol
@@ -162,7 +162,7 @@ WHERE n.nspname = 'public'
     OR pg_get_expr(pol.polqual, pol.polrelid) ILIKE '%fn_current_user_%'
     OR pg_get_expr(pol.polwithcheck, pol.polrelid) ILIKE '%fn_current_user_%'
   )
-ORDER BY c.relname, pol.policyname;
+ORDER BY c.relname, pol.polname;
 
 -- J. Privilèges de tables pour anon / authenticated
 SELECT
@@ -261,3 +261,121 @@ WHERE schemaname = 'public'
   )
 GROUP BY tablename
 ORDER BY tablename;
+
+
+-- M. pg_auth_members (h?ritages de r?les effectifs)
+SELECT r.rolname AS role_name, m.rolname AS member_of, a.admin_option, a.inherit_option
+FROM pg_auth_members a
+JOIN pg_roles r ON r.oid = a.member
+JOIN pg_roles m ON m.oid = a.roleid
+WHERE r.rolname IN ('anon','authenticated','service_role','postgres','supabase_admin','authenticator')
+   OR m.rolname IN ('anon','authenticated','service_role','postgres','supabase_admin','authenticator')
+ORDER BY 1,2;
+
+-- N. pg_class (tables + s?quences concern?es, propri?taires/options)
+SELECT n.nspname, c.relname, c.relkind, pg_get_userbyid(c.relowner) AS owner,
+       c.relrowsecurity, c.relforcerowsecurity, c.relacl
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname='public' AND (
+  c.relname IN ('users','user_sessions','audit_logs','roles','role_permissions')
+  OR c.relkind='S'
+)
+ORDER BY c.relkind, c.relname;
+
+-- O. pg_proc (fonctions Session2/identit?) + ACL
+SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid) AS args,
+       pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig, p.proacl
+FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+WHERE n.nspname='public' AND (
+  p.proname LIKE 'fn_current_user%' OR p.proname LIKE 'fn_role_%' OR p.proname LIKE 'fn_guard_%'
+  OR p.proname LIKE 'fn_branch_%' OR p.proname LIKE 'fn_permission_%' OR p.proname LIKE 'fn_actor_%'
+  OR p.proname IN ('fn_apply_tenant_rls','guard_superadmin_flag')
+)
+ORDER BY p.proname, args;
+
+-- P. pg_policy (politiques brutes)
+SELECT pol.polname, c.relname AS table_name, pg_get_userbyid(c.relowner) AS table_owner,
+       pol.polcmd, pol.polroles::regrole[] AS roles,
+       pg_get_expr(pol.polqual, pol.polrelid) AS using_expr,
+       pg_get_expr(pol.polwithcheck, pol.polrelid) AS check_expr
+FROM pg_policy pol
+JOIN pg_class c ON c.oid=pol.polrelid
+JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname='public' AND c.relname IN ('users','user_sessions','audit_logs','roles','role_permissions')
+ORDER BY c.relname, pol.polname;
+
+-- Q. pg_default_acl (ACL par d?faut)
+SELECT pg_get_userbyid(d.defaclrole) AS object_owner,
+       n.nspname AS schema,
+       d.defaclobjtype,
+       d.defaclacl
+FROM pg_default_acl d
+LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
+ORDER BY 1,2,3;
+
+-- R. information_schema.column_privileges (toutes colonnes 5 tables)
+SELECT table_name, column_name, grantee, privilege_type, is_grantable
+FROM information_schema.column_privileges
+WHERE table_schema='public'
+  AND table_name IN ('users','user_sessions','audit_logs','roles','role_permissions')
+ORDER BY table_name, column_name, grantee, privilege_type;
+
+-- S. Privil?ges effectifs tables (anon/authenticated/service_role/postgres)
+SELECT t.tablename, g.grantee,
+  has_table_privilege(g.grantee, 'public.'||t.tablename, 'SELECT') AS sel,
+  has_table_privilege(g.grantee, 'public.'||t.tablename, 'INSERT') AS ins,
+  has_table_privilege(g.grantee, 'public.'||t.tablename, 'UPDATE') AS upd,
+  has_table_privilege(g.grantee, 'public.'||t.tablename, 'DELETE') AS del
+FROM (VALUES ('users'),('user_sessions'),('audit_logs'),('roles'),('role_permissions')) AS t(tablename)
+CROSS JOIN (VALUES ('anon'),('authenticated'),('service_role'),('postgres')) AS g(grantee)
+ORDER BY t.tablename, g.grantee;
+
+-- T. Privil?ges effectifs colonnes sensibles (chaque colonne explicitement)
+SELECT x.table_name, x.column_name, g.grantee,
+  has_column_privilege(g.grantee, 'public.'||x.table_name, x.column_name, 'SELECT') AS sel,
+  has_column_privilege(g.grantee, 'public.'||x.table_name, x.column_name, 'UPDATE') AS upd
+FROM (VALUES
+  ('users','password_hash'),('users','pin_hash'),('users','two_factor_secret'),
+  ('users','is_super_admin'),('users','pharmacy_id'),('users','role_id'),('users','status'),('users','email'),
+  ('user_sessions','access_token_hash'),('user_sessions','refresh_token_hash'),
+  ('user_sessions','user_id'),('user_sessions','pharmacy_id'),('user_sessions','revoked_at')
+) AS x(table_name,column_name)
+CROSS JOIN (VALUES ('anon'),('authenticated'),('service_role'),('postgres')) AS g(grantee)
+ORDER BY x.table_name, x.column_name, g.grantee;
+
+-- U. Privil?ges fonctions Session2 (has_function_privilege)
+SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args, g.grantee,
+  has_function_privilege(g.grantee, p.oid, 'EXECUTE') AS can_execute
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid=p.pronamespace
+CROSS JOIN (VALUES ('anon'),('authenticated'),('service_role'),('postgres')) AS g(grantee)
+WHERE n.nspname='public' AND (
+  p.proname LIKE 'fn_current_user%' OR p.proname LIKE 'fn_role_%' OR p.proname LIKE 'fn_guard_%'
+  OR p.proname LIKE 'fn_branch_%' OR p.proname LIKE 'fn_permission_%' OR p.proname LIKE 'fn_actor_%'
+)
+ORDER BY p.proname, args, g.grantee;
+
+-- V. Privil?ges s?quences (chaque s?quence s?par?ment)
+SELECT n.nspname, c.relname AS sequence_name, g.grantee,
+  has_sequence_privilege(g.grantee, c.oid, 'USAGE') AS can_usage,
+  has_sequence_privilege(g.grantee, c.oid, 'SELECT') AS can_select,
+  has_sequence_privilege(g.grantee, c.oid, 'UPDATE') AS can_update
+FROM pg_class c
+JOIN pg_namespace n ON n.oid=c.relnamespace
+CROSS JOIN (VALUES ('anon'),('authenticated'),('service_role'),('postgres')) AS g(grantee)
+WHERE n.nspname='public' AND c.relkind='S'
+ORDER BY c.relname, g.grantee;
+
+-- W. Synth?se risques r?siduels (lecture seule)
+SELECT
+  'TABLES_SANS_RLS' AS check_name,
+  count(*)::text AS value
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname='public' AND c.relkind='r' AND c.relrowsecurity=false
+  AND c.relname IN ('users','user_sessions','audit_logs','roles','role_permissions')
+UNION ALL
+SELECT 'POLICIES_NON_S2_SUR_TABLES_CIBLES', count(*)::text
+FROM pg_policies
+WHERE schemaname='public'
+  AND tablename IN ('users','user_sessions','audit_logs','roles','role_permissions')
+  AND policyname NOT LIKE 's2_%';
