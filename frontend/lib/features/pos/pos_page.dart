@@ -21,6 +21,8 @@ import '../../core/utils/calculations.dart';
 import '../../core/utils/format.dart';
 import '../../core/widgets/barcode_scanner.dart';
 import '../../core/widgets/marble_texture.dart';
+import '../../core/widgets/product_art.dart';
+import '../../core/widgets/product_image_status.dart';
 import '../../core/widgets/stock_notification.dart';
 import '../shell/shell_nav.dart';
 import '../dashboard/pos_category_grid.dart';
@@ -106,6 +108,7 @@ class _PosPageState extends State<PosPage> {
   // (même clé et même format que le mini-POS du dashboard).
   List<Map<String, dynamic>> _heldSales = [];
   bool _resuming = false;
+  bool _holding = false;
 
   @override
   void initState() {
@@ -186,29 +189,43 @@ class _PosPageState extends State<PosPage> {
   /// Sauvegarde le panier courant dans les ventes suspendues locales
   /// (même magasin que PosPanel, portée par userId).
   Future<void> _holdCart({String? asUserId}) async {
-    if (_cart.isEmpty) return;
-    final prefs = await SharedPreferences.getInstance();
-    final existing =
-        jsonDecode(prefs.getString(_kHeldKey) ?? '[]') as List? ?? [];
-    existing.add({
-      'id': 'H${DateTime.now().millisecondsSinceEpoch}',
-      'userId': asUserId ?? AuthStore.instance.user?.id,
-      'savedAt': DateTime.now().toIso8601String(),
-      'discount': _discountIsPercent
-          ? _cart.globalDiscountPercent
-          : _cart.globalDiscountFixed,
-      'isPercent': _discountIsPercent,
-      'items': [
-        for (final l in _cart.lines)
-          {
-            'id': l.medication.id,
-            'name': l.medication.name,
-            'price_sale': l.unitPrice,
-            'qty': l.quantity,
-          }
-      ],
-    });
-    await prefs.setString(_kHeldKey, jsonEncode(existing));
+    if (_cart.isEmpty || _holding) return; // anti double-clic
+    _holding = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final existing =
+          jsonDecode(prefs.getString(_kHeldKey) ?? '[]') as List? ?? [];
+      final uid = asUserId ?? AuthStore.instance.user?.id;
+      existing.add({
+        'id': 'H${DateTime.now().microsecondsSinceEpoch}',
+        'userId': uid,
+        'savedAt': DateTime.now().toIso8601String(),
+        'discount': _discountIsPercent
+            ? _cart.globalDiscountPercent
+            : _cart.globalDiscountFixed,
+        'isPercent': _discountIsPercent,
+        'items': [
+          for (final l in _cart.lines)
+            {
+              'id': l.medication.id,
+              'name': l.medication.name,
+              'price_sale': l.unitPrice,
+              'qty': l.quantity,
+              // Workflow photo : conservé pour que la reprise au POS garde
+              // le même visuel (jamais affiché sans statut `verified`).
+              'photo_url': l.medication.photoUrl,
+              'image_status': l.medication.imageStatus,
+            }
+        ],
+      });
+      await prefs.setString(_kHeldKey, jsonEncode(existing));
+      // Rendre la vente suspendue immédiatement visible/reprendable dans le
+      // POS : sans ce rechargement, la liste n'apparaissait qu'au prochain
+      // démarrage et le bouton « Suspendre » semblait perdu.
+      if (mounted) await _loadHeld();
+    } finally {
+      _holding = false;
+    }
   }
 
   /// Recharge les ventes suspendues de l'utilisateur courant depuis
@@ -218,7 +235,10 @@ class _PosPageState extends State<PosPage> {
     final prefs = await SharedPreferences.getInstance();
     if (!mounted) return;
     final raw = prefs.getString(_kHeldKey);
-    if (raw == null) return;
+    if (raw == null) {
+      setState(() => _heldSales = []);
+      return;
+    }
     try {
       final uid = AuthStore.instance.user?.id;
       // Verrou multi-employés : chacun ne voit que SES ventes suspendues
@@ -308,21 +328,35 @@ class _PosPageState extends State<PosPage> {
           }
         }
       } catch (_) {}
+      if (!mounted) return;
       final isPercent = held['isPercent'] == true;
       final disc = (held['discount'] as num?)?.toDouble() ?? 0;
       setState(() {
-        // Restaure les lignes AVEC les prix/remises enregistrés.
+        // Restaure les lignes AVEC les prix/remises enregistrés. Une même
+        // présentation déjà présente au panier est fusionnée (quantités
+        // additionnées) pour ne pas créer de doublons de ligne.
         for (final it in items) {
           final med = Medication(
             id: '${it['id']}',
             name: '${it['name'] ?? ''}',
             priceSale: (it['price_sale'] as num?)?.toDouble() ?? 0,
+            photoUrl: it['photo_url'] is String ? it['photo_url'] as String : null,
+            imageStatus:
+                it['image_status'] is String ? it['image_status'] as String : 'missing',
           );
-          _cart.lines.add(CartLine(
-            medication: med,
-            quantity: (it['qty'] as num?)?.toDouble() ?? 1,
-            unitPrice: (it['price_sale'] as num?)?.toDouble(),
-          ));
+          final qty = (it['qty'] as num?)?.toDouble() ?? 1;
+          final existingLine = _cart.lines
+              .where((l) => l.medication.id == med.id)
+              .firstOrNull;
+          if (existingLine != null) {
+            existingLine.quantity += qty;
+          } else {
+            _cart.lines.add(CartLine(
+              medication: med,
+              quantity: qty,
+              unitPrice: (it['price_sale'] as num?)?.toDouble(),
+            ));
+          }
         }
         final d = disc;
         if (isPercent) {
@@ -336,9 +370,12 @@ class _PosPageState extends State<PosPage> {
             : (d == d.roundToDouble() ? '${d.round()}' : d.toStringAsFixed(2));
         _heldSales.removeWhere((e) => '${e['id']}' == id);
       });
+      // Relire la liste la plus récente pour ne pas écraser une suspension
+      // créée pendant la vérification de stock (course entre actions).
+      final latest = prefs.getString(_kHeldKey) ?? '[]';
       await prefs.setString(
           _kHeldKey,
-          jsonEncode((jsonDecode(raw ?? '[]') as List? ?? const [])
+          jsonEncode((jsonDecode(latest) as List? ?? const [])
               .whereType<Map<String, dynamic>>()
               .where((e) => '${e['id']}' != id)
               .toList()));
@@ -732,9 +769,13 @@ class _PosPageState extends State<PosPage> {
           'substance_active': m.substanceActive,
           'barcode_ean13': m.barcodeEan13,
           'price_sale': m.priceSale,
+          'photo_url': m.photoUrl,
+          'image_status': m.imageStatus,
         };
     final lab = details?['laboratory'] as Map<String, dynamic>?;
     final prov = details?['provenance'] as Map<String, dynamic>?;
+    final quickPhotoUrl = (med['photo_url'] ?? m.photoUrl) as String?;
+    final quickPhotoStatus = (med['image_status'] ?? m.imageStatus) as String?;
     String v(Object? x) =>
         (x == null || '$x'.trim().isEmpty) ? 'Non renseigné' : '$x';
     String row(String k, Object? val) => '$k : ${v(val)}';
@@ -744,25 +785,39 @@ class _PosPageState extends State<PosPage> {
       backgroundColor: AppColors.pharmaSurface,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
-      builder: (context) => Padding(
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Expanded(
-                child: Text(v(med['name']),
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800)),
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 14, 18, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _PosProductThumb(
+                    image: quickPhotoUrl,
+                    status: quickPhotoStatus,
+                    size: 64,
+                    semanticLabel: v(med['name']),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(v(med['name']),
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                  IconButton(
+                      icon: const Icon(Icons.close_rounded,
+                          color: AppColors.pharmaMuted, size: 20),
+                      onPressed: () => Navigator.pop(context)),
+                ],
               ),
-              IconButton(
-                  icon: const Icon(Icons.close_rounded,
-                      color: AppColors.pharmaMuted, size: 20),
-                  onPressed: () => Navigator.pop(context)),
-            ]),
             const SizedBox(height: 6),
             Text(
               [
@@ -799,7 +854,8 @@ class _PosPageState extends State<PosPage> {
                 },
               ),
             ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1728,8 +1784,8 @@ class _PosPageState extends State<PosPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('VENTES SUSPENDUES',
-              style: TextStyle(
+          Text('VENTES SUSPENDUES (${_heldSales.length})',
+              style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                   color: AppColors.pharmaGold,
@@ -1744,12 +1800,16 @@ class _PosPageState extends State<PosPage> {
                       size: 16, color: Color(0xFFB98A1F)),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      _heldSummary(h),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style:
-                          const TextStyle(fontSize: 11, color: Colors.white70),
+                    child: Tooltip(
+                      message: _heldDetails(h),
+                      waitDuration: const Duration(milliseconds: 400),
+                      child: Text(
+                        _heldSummary(h),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.white70),
+                      ),
                     ),
                   ),
                   TextButton(
@@ -1774,12 +1834,37 @@ class _PosPageState extends State<PosPage> {
   }
 
   String _heldSummary(Map<String, dynamic> h) {
-    final items = (h['items'] as List? ?? const []);
-    final n =
-        items.fold<int>(0, (s, e) => s + ((e['qty'] as num?)?.toInt() ?? 0));
+    final items = h['items'] as List? ?? const [];
+    var qty = 0;
+    final names = <String>[];
+    for (final raw in items) {
+      if (raw is! Map) continue;
+      qty += ((raw['qty'] as num?)?.toInt() ?? 0);
+      final name = '${raw['name'] ?? ''}'.trim();
+      if (name.isNotEmpty) names.add(name);
+    }
+    final products = names.isEmpty
+        ? '${items.length} produit(s)'
+        : names.length <= 2
+            ? names.join(', ')
+            : '${names.first} +${names.length - 1}';
     var when = '${h['savedAt'] ?? ''}';
     if (when.length > 16) when = when.replaceFirst('T', ' ').substring(0, 16);
-    return '$n article(s) · $when';
+    return '$qty art. · $products · $when';
+  }
+
+  String _heldDetails(Map<String, dynamic> h) {
+    final items = h['items'] as List? ?? const [];
+    final parts = <String>[];
+    for (final raw in items) {
+      if (raw is! Map) continue;
+      final name = '${raw['name'] ?? ''}'.trim();
+      final q = (raw['qty'] as num?)?.toInt() ?? 0;
+      if (name.isNotEmpty) parts.add('$name × $q');
+    }
+    var when = '${h['savedAt'] ?? ''}';
+    if (when.length > 16) when = when.replaceFirst('T', ' ').substring(0, 16);
+    return '${parts.isEmpty ? 'Vente suspendue' : parts.join('\n')}\nSuspendue le $when';
   }
 
   Widget _buildSearchRow(String locale) {
@@ -2094,12 +2179,19 @@ class _PosPageState extends State<PosPage> {
               children: [
                 Expanded(
                     flex: 4,
-                    child: Text('PRODUIT',
-                        style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.pharmaGold,
-                            letterSpacing: 0.5))),
+                    child: Row(
+                      children: [
+                        SizedBox(width: 46),
+                        Expanded(
+                          child: Text('PRODUIT',
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.pharmaGold,
+                                  letterSpacing: 0.5)),
+                        ),
+                      ],
+                    )),
                 Expanded(
                     flex: 2,
                     child: Text('QTÉ',
@@ -2145,6 +2237,8 @@ class _PosPageState extends State<PosPage> {
               final line = _cart.lines[i];
               return _ProductRow(
                 name: line.medication.name,
+                photoUrl: line.medication.photoUrl,
+                imageStatus: line.medication.imageStatus,
                 qty: line.quantity.round(),
                 lineTotal: line.total,
                 onMinus: () {
@@ -2196,17 +2290,28 @@ class _PosPageState extends State<PosPage> {
                   ),
                   child: Row(
                     children: [
+                      _PosProductThumb(
+                        image: m.photoUrl,
+                        status: m.imageStatus,
+                        size: 28,
+                        semanticLabel: m.name,
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(m.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600)),
+                            Tooltip(
+                              message: m.name,
+                              waitDuration: const Duration(milliseconds: 500),
+                              child: Text(m.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600)),
+                            ),
                             if (meta.isNotEmpty)
                               Text(meta,
                                   maxLines: 1,
@@ -2745,8 +2850,42 @@ class _PosPageState extends State<PosPage> {
 //  WIDGETS PRIVÉS
 // ════════════════════════════════════════
 
+/// Vignette produit POS : surfaces toujours sombres → thème sombre forcé
+/// pour garantir le contraste WCAG AA des états photo (visuel neutre si la
+/// photo n'est pas `verified` avec URL).
+class _PosProductThumb extends StatelessWidget {
+  final String? image;
+  final String? status;
+  final double size;
+  final String? semanticLabel;
+  const _PosProductThumb({
+    required this.image,
+    required this.status,
+    required this.size,
+    this.semanticLabel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Theme(
+      data: Theme.of(context).copyWith(brightness: Brightness.dark),
+      child: ProductThumb(
+        art: ProductArt.generic,
+        image: image,
+        status: ProductImageStatus.normalize(status),
+        tint: AppColors.sageGreen,
+        size: size,
+        semanticLabel: semanticLabel,
+        showUnavailableLabel: size >= 64,
+      ),
+    );
+  }
+}
+
 class _ProductRow extends StatelessWidget {
   final String name;
+  final String? photoUrl;
+  final String? imageStatus;
   final int qty;
   final double lineTotal;
   final VoidCallback onMinus;
@@ -2754,6 +2893,8 @@ class _ProductRow extends StatelessWidget {
   final VoidCallback onDelete;
   const _ProductRow({
     required this.name,
+    this.photoUrl,
+    this.imageStatus,
     required this.qty,
     required this.lineTotal,
     required this.onMinus,
@@ -2771,16 +2912,33 @@ class _ProductRow extends StatelessWidget {
       ),
       child: Row(
         children: [
-          // Product name
+          // Product thumbnail + name
           Expanded(
             flex: 4,
-            child: Text(name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600)),
+            child: Row(
+              children: [
+                _PosProductThumb(
+                  image: photoUrl,
+                  status: imageStatus,
+                  size: 28,
+                  semanticLabel: name,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Tooltip(
+                    message: name,
+                    waitDuration: const Duration(milliseconds: 500),
+                    child: Text(name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600)),
+                  ),
+                ),
+              ],
+            ),
           ),
           // Qty controls
           Expanded(
@@ -3211,23 +3369,35 @@ class _PosButtonState extends State<_PosButton>
                     ]
                   : null,
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(widget.icon,
-                    size: 15,
-                    color: widget.enabled
-                        ? c
-                        : Colors.white.withValues(alpha: 0.25)),
-                const SizedBox(width: 5),
-                Text(widget.label,
-                    style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w800,
-                        color: widget.enabled
-                            ? Colors.white.withValues(alpha: 0.9)
-                            : Colors.white.withValues(alpha: 0.25))),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(widget.icon,
+                      size: 15,
+                      color: widget.enabled
+                          ? c
+                          : Colors.white.withValues(alpha: 0.25)),
+                  const SizedBox(width: 5),
+                  // Responsive : le libellé se réduit pour tenir dans le
+                  // bouton aux largeurs intermédiaires (aucun débordement,
+                  // aucune information masquée).
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(widget.label,
+                          maxLines: 1,
+                          style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: widget.enabled
+                                  ? Colors.white.withValues(alpha: 0.9)
+                                  : Colors.white.withValues(alpha: 0.25))),
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
         },
