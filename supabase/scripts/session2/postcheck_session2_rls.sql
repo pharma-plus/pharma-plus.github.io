@@ -371,10 +371,87 @@ BEGIN
       'authenticated possede UPDATE/DELETE sur audit_logs');
   END IF;
 
+  -- 13. Colonnes sensibles: aucun SELECT pour anon/authenticated (confidentialite P0.4)
+  SELECT count(*) INTO v_count
+  FROM (VALUES
+    ('users','password_hash'),('users','pin_hash'),('users','two_factor_secret'),
+    ('user_sessions','access_token_hash'),('user_sessions','refresh_token_hash')
+  ) AS x(t,c)
+  CROSS JOIN (VALUES ('anon'),('authenticated')) AS g(grantee)
+  WHERE has_column_privilege(g.grantee, 'public.'||x.t, x.c, 'SELECT');
+  IF v_count <> 0 THEN
+    v_failures := array_append(v_failures,
+      format('SELECT sur colonnes sensibles encore possible pour anon/authenticated (%s)', v_count));
+  END IF;
+
+  -- 14. Fonctions SECURITY DEFINER Session2: search_path fixe
+  SELECT count(*) INTO v_count
+  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='public' AND p.proname = ANY(v_fn_names)
+    AND (p.proconfig IS NULL OR NOT EXISTS (
+      SELECT 1 FROM unnest(p.proconfig) cfg WHERE cfg = 'search_path=' OR cfg LIKE 'search_path=%'
+    ));
+  IF v_count <> 0 THEN
+    v_failures := array_append(v_failures,
+      format('Fonctions Session2 sans search_path fixe (%s)', v_count));
+  END IF;
+
+  -- 15. anon n'a aucun EXECUTE sur les fonctions Session2
+  SELECT count(*) INTO v_count
+  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='public' AND p.proname = ANY(v_fn_names)
+    AND has_function_privilege('anon', p.oid, 'EXECUTE');
+  IF v_count <> 0 THEN
+    v_failures := array_append(v_failures,
+      format('anon a EXECUTE sur fonctions Session2 (%s)', v_count));
+  END IF;
+
+  -- 16. authenticated n'a pas de droits directs d'ecriture hors perimetre attendu
+  -- (UPDATE/DELETE audit_logs deja controle; verifier insert/update/delete sur tables sensibles)
+  IF has_table_privilege('authenticated','public.audit_logs','TRUNCATE')
+     OR has_table_privilege('authenticated','public.audit_logs','REFERENCES')
+     OR has_table_privilege('authenticated','public.audit_logs','TRIGGER') THEN
+    v_failures := array_append(v_failures, 'authenticated a des privileges inattendus sur audit_logs');
+  END IF;
+
+  -- 17. Sequences des 5 tables: anon aucun privilege; authenticated seulement audit_logs_id_seq USAGE/SELECT
+  SELECT count(*) INTO v_count
+  FROM pg_class s
+  JOIN pg_namespace sn ON sn.oid = s.relnamespace
+  JOIN pg_depend d ON d.objid = s.oid AND d.deptype IN ('a','i')
+  JOIN pg_class t ON t.oid = d.refobjid
+  JOIN pg_namespace tn ON tn.oid = t.relnamespace
+  WHERE sn.nspname='public' AND tn.nspname='public' AND s.relkind='S'
+    AND t.relname IN ('users','user_sessions','audit_logs','roles','role_permissions')
+    AND (
+      has_sequence_privilege('anon', s.oid, 'USAGE')
+      OR has_sequence_privilege('anon', s.oid, 'SELECT')
+      OR has_sequence_privilege('anon', s.oid, 'UPDATE')
+      OR has_sequence_privilege('authenticated', s.oid, 'UPDATE')
+      OR (has_sequence_privilege('authenticated', s.oid, 'USAGE') AND NOT (t.relname='audit_logs' AND s.relname='audit_logs_id_seq'))
+      OR (has_sequence_privilege('authenticated', s.oid, 'SELECT') AND NOT (t.relname='audit_logs' AND s.relname='audit_logs_id_seq'))
+    );
+  IF v_count <> 0 THEN
+    v_failures := array_append(v_failures,
+      format('Privileges sequence residuels inattendus sur sequences des 5 tables (%s)', v_count));
+  END IF;
+
+  -- 18. pas de policies PUBLIC (toutes les policies s2 ciblent authenticated)
+  SELECT count(*) INTO v_count
+  FROM pg_policies
+  WHERE schemaname='public'
+    AND tablename IN ('users','user_sessions','audit_logs','roles','role_permissions')
+    AND 'public' = ANY(roles);
+  IF v_count <> 0 THEN
+    v_failures := array_append(v_failures,
+      format('Policies exposees a PUBLIC sur les 5 tables (%s)', v_count));
+  END IF;
+
   IF array_length(v_failures, 1) IS NOT NULL THEN
     RAISE EXCEPTION 'POSTCONTROLE SESSION 2 EN ECHEC (%): %',
       array_length(v_failures, 1), array_to_string(v_failures, ' | ');
   END IF;
 
-  RAISE NOTICE 'POSTCONTROLE SESSION 2 : PASS (RLS, 18 politiques, fonctions, triggers, ACL)';
+  RAISE NOTICE 'POSTCONTROLE SESSION 2 : PASS (RLS, 18 politiques, fonctions, triggers, ACL, colonnes sensibles, search_path, sequences)';
+
 END $$;

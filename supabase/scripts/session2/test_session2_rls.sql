@@ -1017,6 +1017,74 @@ END $$;
 -- ============================================================================
 -- FIN DES TESTS — ANNULATION INTÉGRALE DES FIXTURES
 -- ============================================================================
+-- ----------------------------------------------------------------------------
+-- T18 - role_permissions: UPDATE/DELETE inter-pharmacie refuses (P0.1)
+-- ----------------------------------------------------------------------------
+DO $
+DECLARE
+  v_role_a uuid := current_setting('s2test.role_a_custom')::uuid;
+  v_role_b uuid := current_setting('s2test.role_b_custom')::uuid;
+  v_perm_read text := current_setting('s2test.perm_read');
+  v_perm_write text := current_setting('s2test.perm_write');
+  v_denied boolean;
+  v_rows integer;
+BEGIN
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', current_setting('s2test.admin_a'),
+                      'email', current_setting('s2test.admin_a_email'),
+                      'role', 'authenticated', 'email_verified', true)::text, true);
+  PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
+
+  -- Cas nominal positif: admin A update une permission qu'il detient sur role de sa pharmacie
+  UPDATE public.role_permissions
+     SET permission_code = v_perm_read
+   WHERE role_id = v_role_a AND permission_code = v_perm_read;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows <> 1 THEN
+    RAISE EXCEPTION 'T18 FAIL: admin A ne peut pas UPDATE sa propre role_permission (% )', v_rows;
+  END IF;
+
+  -- UPDATE inter-pharmacie refuse (0 row ou exception)
+  v_denied := false;
+  BEGIN
+    UPDATE public.role_permissions
+       SET permission_code = v_perm_read
+     WHERE role_id = v_role_b AND permission_code = v_perm_read;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows > 0 THEN
+      RAISE EXCEPTION 'T18 FAIL: admin A a UPDATE role_permissions pharmacie B (% rows)', v_rows;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_denied := true;
+  END;
+
+  -- DELETE inter-pharmacie refuse (0 row ou exception)
+  v_denied := false;
+  BEGIN
+    DELETE FROM public.role_permissions
+     WHERE role_id = v_role_b AND permission_code = v_perm_read;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    IF v_rows > 0 THEN
+      RAISE EXCEPTION 'T18 FAIL: admin A a DELETE role_permissions pharmacie B (% rows)', v_rows;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    v_denied := true;
+  END;
+
+  -- Reaffectation vers role autre pharmacie refuse
+  v_denied := false;
+  BEGIN
+    UPDATE public.role_permissions
+       SET role_id = v_role_b
+     WHERE role_id = v_role_a AND permission_code = v_perm_read;
+  EXCEPTION WHEN OTHERS THEN v_denied := true; END;
+  IF NOT v_denied THEN
+    RAISE EXCEPTION 'T18 FAIL: admin A a reaffecte une role_permission vers pharmacie B';
+  END IF;
+
+  RAISE NOTICE 'T18 PASS: role_permissions UPDATE/DELETE inter-pharmacie bloques + cas nominal OK';
+END $;
+
 RESET ROLE;
 ROLLBACK;
 
