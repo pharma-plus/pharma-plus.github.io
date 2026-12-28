@@ -383,13 +383,36 @@ BEGIN
   GET DIAGNOSTICS v_rows = ROW_COUNT;
   IF v_rows <> 0 THEN RAISE EXCEPTION 'T04 FAIL: admin A a modifie user B'; END IF;
 
-  -- Insertion dans sa pharmacie autorisée
+  -- P0.4: insertion directe avec secret refusee pour authenticated (meme admin)
+  v_denied := false;
+  BEGIN
+    INSERT INTO public.users
+      (pharmacy_id, role_id, first_name, last_name, email, password_hash, status, is_super_admin)
+    VALUES
+      (v_pharm_a, v_role_employee, 'New', 'EmployeA',
+       's2test-new-' || replace(gen_random_uuid()::text, '-', '') || '@example.invalid',
+       'x', 'active', false);
+  EXCEPTION WHEN OTHERS THEN
+    v_denied := true;
+  END;
+  IF NOT v_denied THEN
+    RAISE EXCEPTION 'T04 FAIL: insertion directe avec password_hash autorisee';
+  END IF;
+
+  -- Creation serveur (service_role/postgres) dans la meme pharmacie: autorisee
+  RESET ROLE;
   INSERT INTO public.users
     (pharmacy_id, role_id, first_name, last_name, email, password_hash, status, is_super_admin)
   VALUES
     (v_pharm_a, v_role_employee, 'New', 'EmployeA',
      's2test-new-' || replace(gen_random_uuid()::text, '-', '') || '@example.invalid',
      'x', 'active', false);
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claims',
+    json_build_object('sub', current_setting('s2test.admin_a'),
+                      'email', current_setting('s2test.admin_a_email'),
+                      'role', 'authenticated', 'email_verified', true)::text, true);
+  PERFORM set_config('request.jwt.claim.sub', current_setting('s2test.admin_a'), true);
 
   -- Insertion dans pharmacie B refusée
   v_denied := false;

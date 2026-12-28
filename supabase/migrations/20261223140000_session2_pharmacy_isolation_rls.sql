@@ -388,6 +388,13 @@ BEGIN
       RAISE EXCEPTION 'Session2 RLS : pharmacie cible differente de la pharmacie courante'
         USING ERRCODE = '42501';
     END IF;
+    -- Secrets d'authentification: jamais ecrits en direct par un client authentifie.
+    IF NEW.password_hash IS NOT NULL
+       OR NEW.pin_hash IS NOT NULL
+       OR NEW.two_factor_secret IS NOT NULL THEN
+      RAISE EXCEPTION 'Session2 RLS : ecriture directe de secret utilisateur interdite'
+        USING ERRCODE = '42501';
+    END IF;
   ELSE
     IF NEW.id IS DISTINCT FROM OLD.id THEN
       RAISE EXCEPTION 'Session2 RLS : modification de l''identifiant utilisateur interdite'
@@ -1078,12 +1085,34 @@ GRANT SELECT (
   failed_attempts, locked_until, last_login_at, is_super_admin,
   created_at, updated_at, revision
 ) ON TABLE public.users TO authenticated;
-GRANT INSERT, UPDATE, DELETE ON TABLE public.users TO authenticated;
+GRANT INSERT (
+  id, pharmacy_id, branch_id, role_id, first_name, last_name, email, phone,
+  photo_url, status, must_change_password, two_factor_enabled,
+  failed_attempts, locked_until, last_login_at, is_super_admin,
+  created_at, updated_at, revision
+) ON TABLE public.users TO authenticated;
+GRANT UPDATE (
+  id, pharmacy_id, branch_id, role_id, first_name, last_name, email, phone,
+  photo_url, status, must_change_password, two_factor_enabled,
+  failed_attempts, locked_until, last_login_at, is_super_admin,
+  created_at, updated_at, revision
+) ON TABLE public.users TO authenticated;
+GRANT DELETE ON TABLE public.users TO authenticated;
+
 GRANT SELECT (
   id, user_id, pharmacy_id, device_name, device_type, ip_address, user_agent,
   created_at, expires_at, revoked_at, last_used_at
 ) ON TABLE public.user_sessions TO authenticated;
-GRANT INSERT, UPDATE, DELETE ON TABLE public.user_sessions TO authenticated;
+GRANT INSERT (
+  id, user_id, pharmacy_id, device_name, device_type, ip_address, user_agent,
+  created_at, expires_at, revoked_at, last_used_at
+) ON TABLE public.user_sessions TO authenticated;
+GRANT UPDATE (
+  id, user_id, pharmacy_id, device_name, device_type, ip_address, user_agent,
+  created_at, expires_at, revoked_at, last_used_at
+) ON TABLE public.user_sessions TO authenticated;
+GRANT DELETE ON TABLE public.user_sessions TO authenticated;
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.roles, public.role_permissions TO authenticated;
 GRANT SELECT, INSERT ON TABLE public.audit_logs TO authenticated;
 REVOKE SELECT (password_hash, pin_hash, two_factor_secret) ON TABLE public.users FROM PUBLIC, anon, authenticated;

@@ -173,7 +173,31 @@ DECLARE
     'fn_current_user_pharmacy_id',
     'fn_current_user_is_pharmacy_admin',
     'fn_role_in_current_scope',
-    'fn_role_editable_by_current_user'
+    'fn_role_editable_by_current_user',
+    'fn_branch_belongs_to_pharmacy',
+    'fn_permission_is_delegable',
+    'fn_actor_has_permission',
+    'fn_guard_users_sensitive_write',
+    'fn_guard_user_sessions_write',
+    'fn_guard_roles_write',
+    'fn_guard_role_permissions_write'
+  ];
+  v_helper_fns text[] := ARRAY[
+    'fn_current_app_user_id',
+    'fn_current_user_is_super_admin',
+    'fn_current_user_pharmacy_id',
+    'fn_current_user_is_pharmacy_admin',
+    'fn_role_in_current_scope',
+    'fn_role_editable_by_current_user',
+    'fn_branch_belongs_to_pharmacy',
+    'fn_permission_is_delegable',
+    'fn_actor_has_permission'
+  ];
+  v_guard_fns text[] := ARRAY[
+    'fn_guard_users_sensitive_write',
+    'fn_guard_user_sessions_write',
+    'fn_guard_roles_write',
+    'fn_guard_role_permissions_write'
   ];
   v_fn text;
 BEGIN
@@ -267,8 +291,8 @@ BEGIN
     v_failures := array_append(v_failures, 'audit_logs possede une politique UPDATE/DELETE');
   END IF;
 
-  -- 6. Fonctions : SECURITY DEFINER + search_path vide + ACL minimales
-  FOREACH v_fn IN ARRAY v_fn_names LOOP
+  -- 6. Fonctions helper: SECURITY DEFINER + search_path vide + ACL minimales
+  FOREACH v_fn IN ARRAY v_helper_fns LOOP
     SELECT count(*) INTO v_count
       FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -371,17 +395,20 @@ BEGIN
       'authenticated possede UPDATE/DELETE sur audit_logs');
   END IF;
 
-  -- 13. Colonnes sensibles: aucun SELECT pour anon/authenticated (confidentialite P0.4)
+  -- 13. Colonnes sensibles: aucun privilege anon/authenticated (P0.4 lecture+ecriture)
   SELECT count(*) INTO v_count
   FROM (VALUES
     ('users','password_hash'),('users','pin_hash'),('users','two_factor_secret'),
     ('user_sessions','access_token_hash'),('user_sessions','refresh_token_hash')
   ) AS x(t,c)
   CROSS JOIN (VALUES ('anon'),('authenticated')) AS g(grantee)
-  WHERE has_column_privilege(g.grantee, 'public.'||x.t, x.c, 'SELECT');
+  WHERE has_column_privilege(g.grantee, 'public.'||x.t, x.c, 'SELECT')
+     OR has_column_privilege(g.grantee, 'public.'||x.t, x.c, 'INSERT')
+     OR has_column_privilege(g.grantee, 'public.'||x.t, x.c, 'UPDATE')
+     OR has_column_privilege(g.grantee, 'public.'||x.t, x.c, 'REFERENCES');
   IF v_count <> 0 THEN
     v_failures := array_append(v_failures,
-      format('SELECT sur colonnes sensibles encore possible pour anon/authenticated (%s)', v_count));
+      format('Privileges sur colonnes sensibles encore presents pour anon/authenticated (%s)', v_count));
   END IF;
 
   -- 14. Fonctions SECURITY DEFINER Session2: search_path fixe
