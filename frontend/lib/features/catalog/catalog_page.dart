@@ -14,7 +14,7 @@ import '../../core/widgets/barcode_scanner.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/glass_card.dart';
-import '../../core/widgets/product_art.dart';
+import '../../core/widgets/medication_image.dart';
 import '../../core/widgets/product_image_status.dart';
 import '../../core/widgets/shared.dart';
 import '../shell/shell_nav.dart';
@@ -80,6 +80,10 @@ class _CatalogPageState extends State<CatalogPage> {
   String? _fPrice; // tranche id ("0-50")
   String? _fPathologie; // valeur tracee medicine_indications
   String? _fImage; // statut photo Session 3 (si migration appliquee)
+
+  /// Mode d'affichage : liste/tableau (défaut historique) ou grille
+  /// responsive mettant les photos en avant. Les deux modes sont conservés.
+  bool _gridView = false;
 
   /// Vrai des qu'une reponse API contient `image_status` : tant que la
   /// migration additive Session 3 n'est pas appliquee, aucun filtre/écriture
@@ -735,6 +739,13 @@ class _CatalogPageState extends State<CatalogPage> {
             _paraMode ? S.t('parapharmacy', locale) : S.t('catalog', locale)),
         actions: [
           IconButton(
+            tooltip: _gridView ? 'Vue liste' : 'Vue grille (photos)',
+            onPressed: () => setState(() => _gridView = !_gridView),
+            icon: Icon(
+              _gridView ? Icons.view_list_rounded : Icons.grid_view_rounded,
+            ),
+          ),
+          IconButton(
             tooltip: 'Contrôle des photos',
             onPressed: () => showCatalogImageAdmin(context),
             icon: const Icon(Icons.photo_library_outlined),
@@ -950,47 +961,49 @@ class _CatalogPageState extends State<CatalogPage> {
                         : RefreshIndicator(
                             onRefresh: () =>
                                 _load(page: 1, query: _search.text),
-                            child: MediaQuery.sizeOf(context).width < 600 ||
-                                    // Téléphone en paysage (390-430 px de
-                                    // haut) : le tableau a besoin de 44 px
-                                    // d'en-tête + des lignes ; on passe en
-                                    // cartes défilables pour ne pas déborder.
-                                    MediaQuery.sizeOf(context).height < 520
-                                ? SingleChildScrollView(
-                                    controller: _vScroll,
-                                    padding: const EdgeInsets.fromLTRB(
-                                        12, 0, 12, 16),
-                                    child: Column(
-                                      children: [
-                                        _buildMobileCards(isDark),
-                                        if (_items.length < _total)
-                                          _buildLoadMore(locale),
-                                        if (_items.length >= _total &&
-                                            _items.isNotEmpty)
-                                          _buildTotalCounter(isDark),
-                                      ],
-                                    ),
-                                  )
-                                : Column(
-                                    children: [
-                                      Expanded(
-                                        child: Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                              12, 0, 12, 0),
-                                          child: GlassCard(
-                                            radius: BorderRadius.circular(16),
-                                            padding: EdgeInsets.zero,
-                                            child: _buildStickyTable(isDark),
-                                          ),
+                            child: _gridView
+                                ? _buildCatalogGrid(isDark, locale)
+                                : MediaQuery.sizeOf(context).width < 600 ||
+                                        // Téléphone en paysage (390-430 px de
+                                        // haut) : le tableau a besoin de 44 px
+                                        // d'en-tête + des lignes ; on passe en
+                                        // cartes défilables pour ne pas déborder.
+                                        MediaQuery.sizeOf(context).height < 520
+                                    ? SingleChildScrollView(
+                                        controller: _vScroll,
+                                        padding: const EdgeInsets.fromLTRB(
+                                            12, 0, 12, 16),
+                                        child: Column(
+                                          children: [
+                                            _buildMobileCards(isDark),
+                                            if (_items.length < _total)
+                                              _buildLoadMore(locale),
+                                            if (_items.length >= _total &&
+                                                _items.isNotEmpty)
+                                              _buildTotalCounter(isDark),
+                                          ],
                                         ),
+                                      )
+                                    : Column(
+                                        children: [
+                                          Expanded(
+                                            child: Padding(
+                                              padding: const EdgeInsets.fromLTRB(
+                                                  12, 0, 12, 0),
+                                              child: GlassCard(
+                                                radius: BorderRadius.circular(16),
+                                                padding: EdgeInsets.zero,
+                                                child: _buildStickyTable(isDark),
+                                              ),
+                                            ),
+                                          ),
+                                          if (_items.length < _total)
+                                            _buildLoadMore(locale),
+                                          if (_items.length >= _total &&
+                                              _items.isNotEmpty)
+                                            _buildTotalCounter(isDark),
+                                        ],
                                       ),
-                                      if (_items.length < _total)
-                                        _buildLoadMore(locale),
-                                      if (_items.length >= _total &&
-                                          _items.isNotEmpty)
-                                        _buildTotalCounter(isDark),
-                                    ],
-                                  ),
                           ),
           ),
         ],
@@ -1302,13 +1315,15 @@ class _CatalogPageState extends State<CatalogPage> {
                 medW,
                 Row(
                   children: [
-                    ProductThumb(
-                      art: ProductArt.generic,
-                      image: m.photoUrl,
-                      status: m.imageStatus,
-                      tint: AppColors.sageGreen,
-                      size: 34,
+                    MedicationImage(
+                      variant: MedicationImageVariant.table,
+                      photoUrl: m.photoUrl,
+                      imageStatus: m.imageStatus,
                       semanticLabel: m.name,
+                      name: m.name,
+                      dosage: m.dosage,
+                      form: m.form,
+                      presentation: m.presentation,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -1537,6 +1552,180 @@ class _CatalogPageState extends State<CatalogPage> {
     );
   }
 
+  /// Grille responsive multi-produits par ligne : les photos vérifiées sont
+  /// mises en avant (variante `catalog`), avec nom, dosage, forme et
+  /// conditionnement clairement distingués. Les données restent visibles
+  /// pendant le chargement des photos (vignette seule en attente).
+  Widget _buildCatalogGrid(bool isDark, String locale) {
+    return LayoutBuilder(builder: (context, constraints) {
+      final w = constraints.maxWidth;
+      final cols = w < 360
+          ? 1
+          : (w < 620
+              ? 2
+              : (w < 900 ? 3 : (w < 1300 ? 4 : 5)));
+      final pad = w < 620 ? 12.0 : 16.0;
+      const spacing = 10.0;
+      final cardW = (w - pad * 2 - spacing * (cols - 1)) / cols;
+      // Photo carrée adaptative (ratio conservé via BoxFit.contain) bornée
+      // pour rester dans la plage catalogue 120-180 px visuels.
+      final inner = (cardW - 26).clamp(64.0, 150.0).toDouble();
+      final extent = inner + 10 + 166;
+      return CustomScrollView(
+        controller: _vScroll,
+        slivers: [
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(pad, 8, pad, 4),
+            sliver: SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: cols,
+                crossAxisSpacing: spacing,
+                mainAxisSpacing: spacing,
+                mainAxisExtent: extent,
+              ),
+              delegate: SliverChildBuilderDelegate(
+                (context, i) =>
+                    _gridCard(_items[i], inner, isDark, cols == 1),
+                childCount: _items.length,
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Column(
+              children: [
+                if (_items.length < _total) _buildLoadMore(locale),
+                if (_items.length >= _total && _items.isNotEmpty)
+                  _buildTotalCounter(isDark),
+              ],
+            ),
+          ),
+        ],
+      );
+    });
+  }
+
+  Widget _gridCard(Medication m, double inner, bool isDark, bool singleCol) {
+    final qty = _stock[m.id];
+    final statusLabel = m.status == 'available'
+        ? 'Disponible'
+        : (m.status == 'archived' ? 'Archivé' : m.status);
+    final statusColor =
+        m.status == 'available' ? AppColors.success : AppColors.warning;
+    final muted = isDark ? Colors.white70 : Colors.black54;
+    final dosage = _notProvided(m.dosage);
+    final form = _notProvided(m.form);
+    final pres = (m.presentation ?? '').trim().isNotEmpty
+        ? m.presentation!.trim()
+        : ((m.packagingType ?? '').trim());
+    final stockText = qty == null
+        ? 'Non suivi'
+        : (qty > 0 ? '${Fmt.number(qty)} en stock' : '0 sans stock');
+    final stockColor = qty == null
+        ? muted
+        : (qty > 0 ? AppColors.success : AppColors.danger);
+
+    return GlassCard(
+      radius: BorderRadius.circular(16),
+      padding: const EdgeInsets.all(10),
+      onTap: () => _showDetail(m),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: MedicationImage(
+              variant: MedicationImageVariant.catalog,
+              size: inner,
+              photoUrl: m.photoUrl,
+              imageStatus: m.imageStatus,
+              semanticLabel: m.name,
+              name: m.name,
+              dosage: m.dosage,
+              form: m.form,
+              presentation: m.presentation,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Tooltip(
+            message: m.name,
+            waitDuration: const Duration(milliseconds: 500),
+            child: Text(
+              m.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  fontWeight: FontWeight.w700, fontSize: 13, height: 1.15),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '$dosage · $form',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 11.5, height: 1.2, color: muted),
+          ),
+          if (pres.isNotEmpty)
+            Text(
+              pres,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  fontSize: 11,
+                  height: 1.25,
+                  fontWeight: FontWeight.w600,
+                  color: muted),
+            ),
+          const Spacer(),
+          Row(
+            children: [
+              Flexible(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: statusColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    statusLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: statusColor),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                m.priceSale > 0 ? Fmt.money(m.priceSale) : '—',
+                maxLines: 1,
+                style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: singleCol ? 13.5 : 12.5,
+                    color: isDark
+                        ? AppColors.champagne
+                        : AppColors.champagneInk),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            stockText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+                fontSize: 10.5,
+                height: 1.2,
+                fontWeight: FontWeight.w700,
+                color: stockColor),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Cartes produits pour les petits écrans (<600px) : le tableau à
   /// 12 colonnes y déborde horizontalement même avec son défilement dédié.
   Widget _buildMobileCards(bool isDark) {
@@ -1565,13 +1754,15 @@ class _CatalogPageState extends State<CatalogPage> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ProductThumb(
-              art: ProductArt.generic,
-              image: m.photoUrl,
-              status: m.imageStatus,
-              tint: AppColors.sageGreen,
-              size: 46,
+            MedicationImage(
+              variant: MedicationImageVariant.list,
+              photoUrl: m.photoUrl,
+              imageStatus: m.imageStatus,
               semanticLabel: m.name,
+              name: m.name,
+              dosage: m.dosage,
+              form: m.form,
+              presentation: m.presentation,
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -1962,84 +2153,87 @@ class _MedicationDetailState extends State<_MedicationDetail> {
     final photoUpdatedAt =
         (med?['image_updated_at']?.toString()) ?? m.imageUpdatedAt;
 
+    final displayStatus = MedicationImage.normalizeStatus(
+        workflow ? photoStatus : ProductImageStatus.missing);
+
+    Widget infoBlock(BuildContext context) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Nom complet : aucune troncature dans la fiche.
+            Text(m.name,
+                style: const TextStyle(
+                    fontSize: 18, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
+            Text(
+              [
+                _notProvided(dosage),
+                _notProvided(form),
+                if ('${pres ?? ''}'.trim().isNotEmpty)
+                  '${pres ?? ''}'.trim(),
+              ].join(' · '),
+              style: TextStyle(fontSize: 12.5, color: muted),
+            ),
+            const SizedBox(height: 6),
+            // Statut de vérification toujours visible (jamais implicite) :
+            // avant migration, il est affiché honnêtement « Photo manquante ».
+            MedicationImageStatusChip(imageStatus: displayStatus),
+          ],
+        );
+
+    final editButton = IconButton(
+        tooltip: 'Modifier',
+        onPressed: widget.onEdit,
+        icon: const Icon(Icons.edit_outlined));
+
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ProductThumb(
-                  art: ProductArt.generic,
-                  image: photoUrl,
-                  status: workflow ? photoStatus : 'missing',
-                  tint: AppColors.sageGreen,
-                  size: 84,
-                  semanticLabel: m.name,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Nom complet : aucune troncature dans la fiche.
-                      Text(m.name,
-                          style: const TextStyle(
-                              fontSize: 18, fontWeight: FontWeight.w800)),
-                      const SizedBox(height: 4),
-                      Text(
-                        [
-                          _notProvided(dosage),
-                          _notProvided(form),
-                          if ('${pres ?? ''}'.trim().isNotEmpty)
-                            '${pres ?? ''}'.trim(),
-                        ].join(' · '),
-                        style: TextStyle(fontSize: 12.5, color: muted),
-                      ),
-                      const SizedBox(height: 6),
-                      if (workflow)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: ProductImageStatus.tint(
-                                context, photoStatus),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                ProductImageStatus.icon(photoStatus),
-                                size: 14,
-                                color: ProductImageStatus.foreground(
-                                    context, photoStatus),
-                              ),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: Text(
-                                  ProductImageStatus.label(photoStatus),
-                                  style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: ProductImageStatus.foreground(
-                                          context, photoStatus)),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                    tooltip: 'Modifier',
-                    onPressed: widget.onEdit,
-                    icon: const Icon(Icons.edit_outlined)),
-              ],
-            ),
+            LayoutBuilder(builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 520;
+              // Photo principale nettement plus grande qu'en liste ; le clic
+              // ouvre l'aperçu agrandi (uniquement si photo vérifiée réelle).
+              final side = narrow ? 110.0 : 170.0;
+              final photo = MedicationImage(
+                variant: MedicationImageVariant.detail,
+                size: side,
+                photoUrl: photoUrl,
+                imageStatus: displayStatus,
+                semanticLabel: m.name,
+                name: m.name,
+                dosage: dosage?.toString(),
+                form: form?.toString(),
+                presentation: pres?.toString(),
+              );
+              if (narrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        photo,
+                        const SizedBox(width: 12),
+                        Expanded(child: infoBlock(context)),
+                      ],
+                    ),
+                    Align(
+                        alignment: Alignment.centerRight, child: editButton),
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  photo,
+                  const SizedBox(width: 16),
+                  Expanded(child: infoBlock(context)),
+                  editButton,
+                ],
+              );
+            }),
             const SizedBox(height: 4),
             Text(
               _details == null && _loading

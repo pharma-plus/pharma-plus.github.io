@@ -13,6 +13,7 @@ import '../../core/utils/calculations.dart';
 import '../../core/utils/format.dart';
 import '../../core/widgets/connection_status_indicator.dart';
 import '../../core/widgets/marble_texture.dart';
+import '../../core/widgets/medication_image.dart';
 import '../../core/widgets/pharma_logo.dart';
 
 import '../../core/services/scaffold_key.dart';
@@ -1661,25 +1662,39 @@ class _AlertsStockPanel extends StatelessWidget {
 
   /// Construit les lignes RÉELLES à partir de /stock/alerts :
   /// produits en stock faible, péremptions proches, produits expirés.
-  List<(String, String, Color, IconData)> _buildRows() {
+  /// Chaque ligne transporte les champs photo bruts (normalisés ensuite par
+  /// [MedicationImage] : photo exacte vérifiée ou visuel neutre).
+  List<_AlertItem> _buildRows() {
     String d(dynamic v) => '$v';
-    final rows = <(String, String, Color, IconData)>[
+    final rows = <_AlertItem>[
       for (final m in lowStockRows.take(3))
-        (
-          d(m['name']),
-          'Stock faible (${_fmtQty(m['available'])} / seuil ${_fmtQty(m['reorder_level'])})',
-          AppColors.champagne,
-          Icons.priority_high_rounded
+        _AlertItem(
+          name: d(m['name']),
+          detail:
+              'Stock faible (${_fmtQty(m['available'] ?? m['current_stock'])} / seuil ${_fmtQty(m['reorder_level'])})',
+          color: AppColors.champagne,
+          icon: Icons.priority_high_rounded,
+          photoUrl: m['photo_url'],
+          imageStatus: m['image_status'],
         ),
       for (final m in expiringRows.take(2))
-        (
-          d(m['name']),
-          'Expire le ${_fmtDate(m['expiry_date'])}',
-          AppColors.champagne,
-          Icons.hourglass_bottom_rounded
+        _AlertItem(
+          name: d(m['name']),
+          detail: 'Expire le ${_fmtDate(m['expiry_date'])}',
+          color: AppColors.champagne,
+          icon: Icons.hourglass_bottom_rounded,
+          photoUrl: m['photo_url'],
+          imageStatus: m['image_status'],
         ),
       for (final m in expiredRows.take(2))
-        (d(m['name']), 'Produit expiré', AppColors.danger, Icons.close_rounded),
+        _AlertItem(
+          name: d(m['name']),
+          detail: 'Produit expiré',
+          color: AppColors.danger,
+          icon: Icons.close_rounded,
+          photoUrl: m['photo_url'],
+          imageStatus: m['image_status'],
+        ),
     ];
     return rows.take(5).toList();
   }
@@ -1725,10 +1740,12 @@ class _AlertsStockPanel extends StatelessWidget {
         else
           for (var i = 0; i < rows.length; i++) ...[
             _AlertRow(
-                name: rows[i].$1,
-                detail: rows[i].$2,
-                color: rows[i].$3,
-                icon: rows[i].$4,
+                name: rows[i].name,
+                detail: rows[i].detail,
+                color: rows[i].color,
+                icon: rows[i].icon,
+                photoUrl: rows[i].photoUrl,
+                imageStatus: rows[i].imageStatus,
                 compact: compact),
             if (i < rows.length - 1) SizedBox(height: compact ? 5 : 7),
           ],
@@ -1764,22 +1781,44 @@ class _AlertsStockPanel extends StatelessWidget {
   }
 }
 
+/// Ligne d'alerte réelle avec sa source (photo + statut bruts d'API).
+class _AlertItem {
+  final String name;
+  final String detail;
+  final Color color;
+  final IconData icon;
+  final Object? photoUrl;
+  final Object? imageStatus;
+  const _AlertItem({
+    required this.name,
+    required this.detail,
+    required this.color,
+    required this.icon,
+    this.photoUrl,
+    this.imageStatus,
+  });
+}
+
 class _AlertRow extends StatelessWidget {
   final String name;
   final String detail;
   final Color color;
   final IconData icon;
+  final Object? photoUrl;
+  final Object? imageStatus;
   final bool compact;
   const _AlertRow(
       {required this.name,
       required this.detail,
       required this.color,
       required this.icon,
+      this.photoUrl,
+      this.imageStatus,
       this.compact = false});
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: 11, vertical: compact ? 6 : 9),
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 4 : 5),
       decoration: BoxDecoration(
           color: dashPanel(context),
           borderRadius: BorderRadius.circular(10),
@@ -1788,15 +1827,17 @@ class _AlertRow extends StatelessWidget {
                   ? Colors.white.withValues(alpha: 0.07)
                   : AppColors.sageGreenDark.withValues(alpha: 0.25))),
       child: Row(children: [
-        Container(
-          width: 23,
-          height: 23,
-          decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: color, width: 1.5)),
-          child: Icon(icon, size: 13, color: color),
+        // Vignette KPI compacte 40 x 40 : photo exacte vérifiée ou visuel
+        // neutre « Photo non disponible » (règle photo exacte respectée).
+        MedicationImage(
+          variant: MedicationImageVariant.kpi,
+          photoUrl: photoUrl,
+          imageStatus: imageStatus,
+          semanticLabel: name,
+          name: name,
+          dosage: detail,
         ),
-        const SizedBox(width: 11),
+        const SizedBox(width: 10),
         Expanded(
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1808,13 +1849,29 @@ class _AlertRow extends StatelessWidget {
                         MarbleBackground.of(context)?.textColor ?? Colors.white,
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700)),
-            Text(detail,
-                style: TextStyle(
-                    color: dashDarkUi(context)
-                        ? color
-                        : Color.lerp(color, Colors.black, 0.35)!,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600)),
+            const SizedBox(height: 1),
+            Row(children: [
+              Container(
+                width: 15,
+                height: 15,
+                decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: color, width: 1.2)),
+                child: Icon(icon, size: 9, color: color),
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: dashDarkUi(context)
+                            ? color
+                            : Color.lerp(color, Colors.black, 0.35)!,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600)),
+              ),
+            ]),
           ]),
         ),
       ]),

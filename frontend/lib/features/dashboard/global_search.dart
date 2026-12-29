@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/services/api_client.dart';
 import '../../core/theme/colors.dart';
+import '../../core/widgets/medication_image.dart';
 import '../catalog/catalog_page.dart';
 import '../returns/returns_page.dart';
 import '../shell/shell_nav.dart';
@@ -15,12 +16,25 @@ class GlobalSearchHit {
   final String subtitle;
   final IconData icon;
   final VoidCallback open;
+
+  /// Vrai pour un résultat médicament : la ligne affiche la vignette
+  /// adaptative [MedicationImage] (photo exacte vérifiée ou visuel neutre)
+  /// à la place de l'icône générique.
+  final bool isMedication;
+
+  /// Champs bruts d'API (normalisés sans risque par [MedicationImage]).
+  final Object? photoUrl;
+  final Object? imageStatus;
+
   const GlobalSearchHit({
     required this.group,
     required this.title,
     required this.subtitle,
     required this.icon,
     required this.open,
+    this.isMedication = false,
+    this.photoUrl,
+    this.imageStatus,
   });
 }
 
@@ -107,10 +121,13 @@ class _GlobalSearchFieldState extends State<GlobalSearchField> {
       hits.add(GlobalSearchHit(
         group: 'Médicament',
         title: name.isEmpty ? bar : name,
-        subtitle: [bar, s(m['dosage']), s(m['form'])]
+        subtitle: [s(m['dosage']), s(m['form']), bar]
             .where((x) => x.isNotEmpty)
             .join(' · '),
         icon: Icons.medication_rounded,
+        isMedication: true,
+        photoUrl: m['photo_url'],
+        imageStatus: m['image_status'],
         open: () => Navigator.of(context, rootNavigator: true).push(
           MaterialPageRoute(builder: (_) => CatalogPage(initialQuery: q)),
         ),
@@ -380,12 +397,26 @@ class _GlobalSearchFieldState extends State<GlobalSearchField> {
                               return InkWell(
                                 onTap: () => _select(h),
                                 child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 8),
+                                  padding: EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: h.isMedication ? 6 : 8),
                                   child: Row(children: [
-                                    Icon(h.icon,
-                                        size: 18,
-                                        color: const Color(0xFFD9B45C)),
+                                    if (h.isMedication)
+                                      MedicationImage(
+                                        variant: MedicationImageVariant.select,
+                                        photoUrl: h.photoUrl,
+                                        imageStatus: h.imageStatus,
+                                        semanticLabel: h.title,
+                                        name: h.title,
+                                        dosage: h.subtitle,
+                                        // Le clic sélectionne le résultat sans
+                                        // ouvrir l'aperçu (menu rapide).
+                                        enablePreview: false,
+                                      )
+                                    else
+                                      Icon(h.icon,
+                                          size: 18,
+                                          color: const Color(0xFFD9B45C)),
                                     const SizedBox(width: 10),
                                     Expanded(
                                       child: Column(

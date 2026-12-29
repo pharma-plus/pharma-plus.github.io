@@ -9,6 +9,7 @@ import '../../core/utils/format.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../core/widgets/gradient_button.dart';
+import '../../core/widgets/medication_image.dart';
 import '../../core/widgets/pharma_background.dart';
 import '../../core/widgets/status_chip.dart';
 import '../shell/shell_nav.dart';
@@ -543,13 +544,19 @@ class _RxLineEditor extends StatelessWidget {
                 child: DropdownButtonFormField<String>(
                   initialValue: line.medicationId,
                   isExpanded: true,
+                  menuMaxHeight: 340,
                   decoration: InputDecoration(
                       labelText: S.t('selectMedication', locale)),
                   items: medications
                       .map((m) => DropdownMenuItem(
                           value: m['id'] as String,
-                          child: Text('${m['name']}',
-                              overflow: TextOverflow.ellipsis)))
+                          child: MedicationSelectItem(
+                            name: '${m['name']}',
+                            dosage: m['dosage']?.toString(),
+                            form: m['form']?.toString(),
+                            photoUrl: m['photo_url'],
+                            imageStatus: m['image_status'],
+                          )))
                       .toList(),
                   onChanged: (v) {
                     line.medicationId = v;

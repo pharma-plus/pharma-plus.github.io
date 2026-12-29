@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -45,6 +46,10 @@ class ProductThumb extends StatelessWidget {
   /// permet (>= 64 px). Toujours presente dans le Semantics/Tooltip.
   final bool showUnavailableLabel;
 
+  /// Qualite de filtrage de l'image (basse pour les miniatures, moyenne pour
+  /// les grandes photos fiche/catalogue/apercu).
+  final FilterQuality filterQuality;
+
   const ProductThumb({
     super.key,
     required this.art,
@@ -54,6 +59,7 @@ class ProductThumb extends StatelessWidget {
     this.semanticLabel,
     this.status,
     this.showUnavailableLabel = true,
+    this.filterQuality = FilterQuality.low,
   });
 
   Widget _neutralPlaceholder(BuildContext context) {
@@ -122,28 +128,18 @@ class ProductThumb extends StatelessWidget {
       if (!displayable) {
         inner = _neutralPlaceholder(context);
       } else if (img!.startsWith('http')) {
-        inner = Image.network(
-          img,
-          width: size,
-          height: size,
-          fit: BoxFit.contain,
-          filterQuality: FilterQuality.low,
+        // Miniature décodée à la taille utile (DPR pris en compte) : moins de
+        // mémoire et décodage plus rapide, sans appel réseau supplémentaire
+        // (cache mémoire Flutter indexé par URL, réutilisé entre les écrans).
+        final dpr = MediaQuery.maybeOf(context)?.devicePixelRatio ?? 1.0;
+        final decodeW = (size * dpr).clamp(1.0, 4096.0).round();
+        inner = _ProgressiveNetworkImage(
+          url: img,
+          size: size,
+          decodeWidth: decodeW,
+          filterQuality: filterQuality,
           semanticLabel: semanticLabel ?? 'Photo vérifiée',
-          loadingBuilder: (context, child, progress) {
-            if (progress == null) return child;
-            return SizedBox(
-              width: size,
-              height: size,
-              child: const Center(
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            );
-          },
-          errorBuilder: (context, _, __) => _neutralPlaceholder(context),
+          placeholderBuilder: _neutralPlaceholder,
         );
       } else {
         inner = Image.asset(
@@ -151,6 +147,7 @@ class ProductThumb extends StatelessWidget {
           width: size,
           height: size,
           fit: BoxFit.contain,
+          filterQuality: filterQuality,
           semanticLabel: semanticLabel ?? 'Photo vérifiée',
           errorBuilder: (context, _, __) => _neutralPlaceholder(context),
         );
@@ -211,6 +208,152 @@ class ProductThumb extends StatelessWidget {
         border: Border.all(color: tint.withValues(alpha: 0.38)),
       ),
       child: Center(child: Semantics(label: semanticLabel, child: inner)),
+    );
+  }
+}
+
+/// Image réseau avec spinner progressif DÈS le début du chargement (avant même
+/// la première frame) : [Image.frameBuilder] n'est appelé qu'une fois une
+/// image disponible, ce qui laissait la vignette vide pendant une requête
+/// lente. Ce widget écoute le flux d'image et :
+///  - affiche un spinner compact tant qu'aucune frame n'est prête ;
+///  - affiche l'image en [BoxFit.contain] (ratio conservé, jamais déformée) ;
+///  - bascule sur le visuel neutre fourni en cas d'erreur réseau/décodage.
+/// Le cache mémoire Flutter reste partagé (même clé ResizeImage que
+/// `Image.network(cacheWidth: ...)`), aucun appel réseau répétitif.
+class _ProgressiveNetworkImage extends StatefulWidget {
+  final String url;
+  final double size;
+  final int decodeWidth;
+  final FilterQuality filterQuality;
+  final String semanticLabel;
+  final Widget Function(BuildContext context) placeholderBuilder;
+
+  const _ProgressiveNetworkImage({
+    required this.url,
+    required this.size,
+    required this.decodeWidth,
+    required this.filterQuality,
+    required this.semanticLabel,
+    required this.placeholderBuilder,
+  });
+
+  @override
+  State<_ProgressiveNetworkImage> createState() =>
+      _ProgressiveNetworkImageState();
+}
+
+class _ProgressiveNetworkImageState extends State<_ProgressiveNetworkImage> {
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  bool _ready = false;
+  bool _failed = false;
+  bool _resolving = false;
+
+  ImageProvider _provider() => ResizeImage.resizeIfNeeded(
+        widget.decodeWidth,
+        null,
+        NetworkImage(widget.url),
+      );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_stream == null) _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ProgressiveNetworkImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url ||
+        oldWidget.decodeWidth != widget.decodeWidth) {
+      _detach();
+      _ready = false;
+      _failed = false;
+      _resolve();
+    }
+  }
+
+  void _detach() {
+    final stream = _stream;
+    final listener = _listener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _resolve() {
+    final stream =
+        _provider().resolve(createLocalImageConfiguration(context));
+    final listener = ImageStreamListener(
+      (info, synchronouslyLoaded) {
+        final duringResolve = _resolving;
+        if (!mounted) return;
+        if (synchronouslyLoaded || duringResolve) {
+          _ready = true;
+        } else if (!_ready) {
+          setState(() => _ready = true);
+        }
+      },
+      onError: (error, stackTrace) {
+        final duringResolve = _resolving;
+        if (!mounted) return;
+        if (duringResolve) {
+          _failed = true;
+        } else if (!_failed) {
+          setState(() {
+            _failed = true;
+            _ready = true;
+          });
+        }
+      },
+    );
+    _stream = stream;
+    _listener = listener;
+    _resolving = true;
+    stream.addListener(listener);
+    _resolving = false;
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) return widget.placeholderBuilder(context);
+    final spinner = math.max(10.0, math.min(18.0, widget.size * 0.5));
+    final image = Image(
+      image: _provider(),
+      width: widget.size,
+      height: widget.size,
+      fit: BoxFit.contain,
+      filterQuality: widget.filterQuality,
+      gaplessPlayback: true,
+      semanticLabel: widget.semanticLabel,
+      errorBuilder: (context, _, __) => widget.placeholderBuilder(context),
+    );
+    if (_ready) return image;
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        image,
+        SizedBox(
+          width: widget.size,
+          height: widget.size,
+          child: Center(
+            child: SizedBox(
+              width: spinner,
+              height: spinner,
+              child: const CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

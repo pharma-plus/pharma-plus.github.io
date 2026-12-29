@@ -10,7 +10,7 @@ import '../../core/utils/format.dart';
 import '../../core/utils/validators.dart';
 import '../../core/widgets/barcode_scanner.dart';
 import '../../core/widgets/glass_card.dart';
-import '../../core/widgets/product_art.dart';
+import '../../core/widgets/medication_image.dart';
 import '../../core/widgets/product_image_status.dart';
 import '../../core/widgets/shared.dart';
 import '../shell/shell_nav.dart';
@@ -295,13 +295,14 @@ class _StockPageState extends State<StockPage> {
             ),
             for (final m in matches)
               ListTile(
-                leading: ProductThumb(
-                  art: ProductArt.generic,
-                  image: _photoUrlOf(m),
-                  status: _photoStatusOf(m),
-                  tint: AppColors.sageGreen,
-                  size: 28,
+                leading: MedicationImage(
+                  variant: MedicationImageVariant.select,
+                  photoUrl: _photoUrlOf(m),
+                  imageStatus: _photoStatusOf(m),
                   semanticLabel: '${m['medication_name'] ?? ''}',
+                  name: '${m['medication_name'] ?? ''}',
+                  dosage: '${m['med_detail'] ?? ''}',
+                  enablePreview: false,
                 ),
                 title: Text('${m['medication_name']}'),
                 subtitle: Text(
@@ -900,13 +901,13 @@ class _StockPageState extends State<StockPage> {
                 medW,
                 Row(
                   children: [
-                    ProductThumb(
-                      art: ProductArt.generic,
-                      image: _photoUrlOf(item),
-                      status: _photoStatusOf(item),
-                      tint: AppColors.sageGreen,
-                      size: 32,
+                    MedicationImage(
+                      variant: MedicationImageVariant.table,
+                      photoUrl: _photoUrlOf(item),
+                      imageStatus: _photoStatusOf(item),
                       semanticLabel: '${item['medication_name'] ?? ''}',
+                      name: '${item['medication_name'] ?? ''}',
+                      dosage: '${item['med_detail'] ?? ''}',
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -1046,13 +1047,13 @@ class _StockPageState extends State<StockPage> {
               children: [
                 _StatusDot(status: status),
                 const SizedBox(width: 10),
-                ProductThumb(
-                  art: ProductArt.generic,
-                  image: _photoUrlOf(item),
-                  status: _photoStatusOf(item),
-                  tint: AppColors.sageGreen,
-                  size: 34,
+                MedicationImage(
+                  variant: MedicationImageVariant.list,
+                  photoUrl: _photoUrlOf(item),
+                  imageStatus: _photoStatusOf(item),
                   semanticLabel: '${item['medication_name'] ?? ''}',
+                  name: '${item['medication_name'] ?? ''}',
+                  dosage: '${item['med_detail'] ?? ''}',
                 ),
                 const SizedBox(width: 10),
                 Expanded(

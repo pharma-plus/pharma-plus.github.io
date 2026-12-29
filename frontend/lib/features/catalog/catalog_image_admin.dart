@@ -5,7 +5,7 @@ import '../../core/models/medication.dart';
 import '../../core/services/api_client.dart';
 import '../../core/services/auth_store.dart';
 import '../../core/theme/colors.dart';
-import '../../core/widgets/product_art.dart';
+import '../../core/widgets/medication_image.dart';
 import '../../core/widgets/product_image_status.dart';
 
 /// Sources acceptées pour une photo de présentation (alignées sur la
@@ -909,13 +909,16 @@ class _CatalogImageManagerDialogState
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  ProductThumb(
-                    art: ProductArt.generic,
-                    image: _photo.text,
-                    status: status,
-                    tint: AppColors.sageGreen,
-                    size: 84,
+                  MedicationImage(
+                    variant: MedicationImageVariant.catalog,
+                    size: 96,
+                    photoUrl: _photo.text,
+                    imageStatus: status,
                     semanticLabel: m.name,
+                    name: m.name,
+                    dosage: m.dosage,
+                    form: m.form,
+                    presentation: m.presentation,
                   ),
                   const SizedBox(width: 12),
                   Expanded(

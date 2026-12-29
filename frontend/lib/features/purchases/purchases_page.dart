@@ -10,6 +10,7 @@ import '../../core/utils/order_status.dart';
 import '../../core/widgets/barcode_scanner.dart';
 import '../../core/widgets/glass_card.dart';
 import '../../core/widgets/gradient_button.dart';
+import '../../core/widgets/medication_image.dart';
 import '../../core/widgets/status_chip.dart';
 import '../shell/shell_nav.dart';
 import '../catalog/unknown_product_dialog.dart';
@@ -578,11 +579,19 @@ class _LineEditor extends StatelessWidget {
                   decoration: InputDecoration(
                       labelText: S.t('selectMedication', locale)),
                   isExpanded: true,
+                  // Menu déroulant borné et défilable : jamais coupé par le
+                  // clavier ou le bas de l'écran.
+                  menuMaxHeight: 340,
                   items: medications
                       .map((m) => DropdownMenuItem(
                           value: m['id'] as String,
-                          child: Text('${m['name']}',
-                              overflow: TextOverflow.ellipsis)))
+                          child: MedicationSelectItem(
+                            name: '${m['name']}',
+                            dosage: m['dosage']?.toString(),
+                            form: m['form']?.toString(),
+                            photoUrl: m['photo_url'],
+                            imageStatus: m['image_status'],
+                          )))
                       .toList(),
                   onChanged: (v) {
                     line.medicationId = v;
