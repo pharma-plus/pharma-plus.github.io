@@ -16,10 +16,13 @@ DROP FUNCTION IF EXISTS public.fn_medications_image_history();
 
 DROP VIEW IF EXISTS public.catalog_image_control;
 DROP FUNCTION IF EXISTS public.catalog_image_stats();
-DROP FUNCTION IF EXISTS public.fn_catalog_image_pharmacy_id();
 
+-- Les policies des deux tables référencent fn_catalog_image_pharmacy_id() :
+-- les tables (et leurs policies) doivent être supprimées AVANT la fonction.
 DROP TABLE IF EXISTS public.catalog_image_runs;
 DROP TABLE IF EXISTS public.catalog_image_history;
+
+DROP FUNCTION IF EXISTS public.fn_catalog_image_pharmacy_id();
 
 ALTER TABLE public.medications DROP CONSTRAINT IF EXISTS medications_image_status_check;
 ALTER TABLE public.medications DROP CONSTRAINT IF EXISTS medications_image_source_type_check;

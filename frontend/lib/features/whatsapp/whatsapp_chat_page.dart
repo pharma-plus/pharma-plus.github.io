@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/services/api_client.dart';
 import '../../core/theme/colors.dart';
+import '../../core/widgets/shared.dart';
 import '../shell/shell_nav.dart';
 import 'models.dart';
 
@@ -140,59 +141,20 @@ class _WhatsAppChatPageState extends State<WhatsAppChatPage> {
     }
   }
 
+  void _notifyUnavailable(String feature) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(
+          '$feature n\'est pas pris en charge depuis l\'application. '
+          'Seuls les messages texte sont envoyés via WhatsApp.',
+        ),
+      ));
+  }
+
   void _showAttachmentOptions() {
-    showModalBottomSheet(
-      context: context,
-      builder: (_) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            leading: const Icon(Icons.image, color: AppColors.pharmaGold),
-            title: const Text('Photo / Vidéo'),
-            onTap: () => _sendMedia('image'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.insert_drive_file,
-                color: AppColors.pharmaGold),
-            title: const Text('Document'),
-            onTap: () => _sendMedia('document'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.videocam, color: AppColors.pharmaGold),
-            title: const Text('Vidéo'),
-            onTap: () => _sendMedia('video'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.location_on, color: AppColors.pharmaGold),
-            title: const Text('Localisation'),
-            onTap: () => _sendLocation(),
-          ),
-          ListTile(
-            leading:
-                const Icon(Icons.contact_page, color: AppColors.pharmaGold),
-            title: const Text('Contact'),
-            onTap: () => _sendContact(),
-          ),
-        ]),
-      ),
-    );
-  }
-
-  Future<void> _sendMedia(String type) async {
-    Navigator.pop(context);
-    // TODO: Implémenter picker média
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('Envoi $type - à implémenter'),
-    ));
-  }
-
-  Future<void> _sendLocation() async {
-    Navigator.pop(context);
-    // TODO: Implémenter envoi localisation
-  }
-
-  Future<void> _sendContact() async {
-    Navigator.pop(context);
-    // TODO: Implémenter envoi contact
+    _notifyUnavailable('L\'envoi de pièces jointes');
   }
 
   @override
@@ -241,28 +203,42 @@ class _WhatsAppChatPageState extends State<WhatsAppChatPage> {
         ]),
         actions: [
           IconButton(
-              icon: const Icon(Icons.videocam_outlined), onPressed: () {}),
-          IconButton(icon: const Icon(Icons.call_outlined), onPressed: () {}),
-          IconButton(icon: const Icon(Icons.more_vert), onPressed: () {}),
+            tooltip: 'Actualiser la conversation',
+            icon: const Icon(Icons.refresh),
+            onPressed: _loadMessages,
+          ),
+          IconButton(
+            tooltip: 'Plus d\'options',
+            icon: const Icon(Icons.more_vert),
+            onPressed: () => _showAttachmentOptions(),
+          ),
         ],
       ),
       body: Column(children: [
         Expanded(
           child: _loading
-              ? const Center(child: CircularProgressIndicator())
-              : ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.all(16),
-                  itemCount: _messages.length,
-                  itemBuilder: (_, i) => _MessageBubble(message: _messages[i]),
-                ),
+              ? const AppLoadingState(message: 'Chargement des messages…')
+              : _messages.isEmpty
+                  ? const AppEmptyState(
+                      title: 'Aucun message',
+                      message: 'Envoyez un message texte pour démarrer '
+                          'la conversation.',
+                      icon: Icons.chat_bubble_outline_rounded,
+                    )
+                  : ListView.builder(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.all(16),
+                      itemCount: _messages.length,
+                      itemBuilder: (_, i) =>
+                          _MessageBubble(message: _messages[i]),
+                    ),
         ),
         // Barre de saisie
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
             color: isDark ? AppColors.pharmaSurface : Colors.white,
-            border: Border(top: BorderSide(color: AppColors.dividerDark)),
+            border: const Border(top: BorderSide(color: AppColors.dividerDark)),
           ),
           child: SafeArea(
             child: Row(children: [
@@ -296,7 +272,7 @@ class _WhatsAppChatPageState extends State<WhatsAppChatPage> {
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.send, color: Colors.white),
+                    : const Icon(Icons.send, color: AppColors.graphite),
                 onPressed: _sending ? null : _sendMessage,
               ),
             ]),
@@ -401,7 +377,11 @@ class _MessageBubble extends StatelessWidget {
                     '${message.time.hour.toString().padLeft(2, '0')}:${message.time.minute.toString().padLeft(2, '0')}',
                     style: TextStyle(
                         fontSize: 10,
-                        color: isMe ? Colors.black54 : Colors.white60)),
+                        color: isMe
+                            ? Colors.black54
+                            : (isDark
+                                ? Colors.white60
+                                : AppColors.textMuted))),
                 if (message.isMe) ...[
                   const SizedBox(width: 4),
                   Icon(

@@ -11,8 +11,12 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../../core/services/api_client.dart';
-import '../../core/widgets/barcode_scanner.dart' as scanner;
 import '../../core/theme/colors.dart';
+import '../../core/theme/design_tokens.dart';
+import '../../core/utils/format.dart';
+import '../../core/widgets/glass_card.dart';
+import '../../core/widgets/shared.dart';
+import '../../core/widgets/barcode_scanner.dart' as scanner;
 import '../shell/shell_nav.dart';
 
 class InventoryPage extends StatefulWidget {
@@ -24,14 +28,55 @@ class InventoryPage extends StatefulWidget {
 
 class _InventoryPageState extends State<InventoryPage> {
   bool _loading = true;
-  List<dynamic> _sessions = [];
+  List<Map<String, dynamic>> _sessions = [];
   Map<String, dynamic>? _detail;
+  bool _loadingDetail = false;
+  bool _validating = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  static double _asDouble(dynamic v) {
+    if (v is num) return v.toDouble();
+    return double.tryParse('${v ?? ''}'.replaceAll(',', '.')) ?? 0;
+  }
+
+  static String _fmtNum(dynamic v) {
+    final n = _asDouble(v);
+    if (n == n.roundToDouble()) return n.round().toString();
+    return n.toStringAsFixed(2);
+  }
+
+  static String _fmtDate(dynamic raw) {
+    if (raw == null) return '—';
+    final dt = DateTime.tryParse('$raw');
+    if (dt == null) return '$raw';
+    return '${Fmt.shortDate(dt)} ${Fmt.time(dt)}';
+  }
+
+  static String _statusLabel(dynamic raw) {
+    switch ('${raw ?? ''}') {
+      case 'open':
+        return 'Ouverte';
+      case 'closed':
+        return 'Clôturée';
+      case 'cancelled':
+        return 'Annulée';
+      default:
+        return '${raw ?? '—'}';
+    }
+  }
+
+  static List<Map<String, dynamic>> _asMaps(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList(growable: false);
   }
 
   Future<void> _load() async {
@@ -44,7 +89,7 @@ class _InventoryPageState extends State<InventoryPage> {
     setState(() {
       _loading = false;
       if (r.success) {
-        _sessions = (r.data is List) ? (r.data as List) : [];
+        _sessions = _asMaps(r.data);
       } else {
         _error = r.error?.readableMessage ?? 'Erreur de chargement';
       }
@@ -54,92 +99,137 @@ class _InventoryPageState extends State<InventoryPage> {
   Future<void> _newSession() async {
     // Choix de la succursale (l'inventaire est par succursale).
     final br = await ApiClient.instance.get('/branches');
-    final branches = (br.success && br.data is List)
-        ? (br.data as List).whereType<Map>().toList()
-        : <Map>[];
     if (!mounted) return;
+    final branches = br.success ? _asMaps(br.data) : <Map<String, dynamic>>[];
+    if (branches.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Aucune succursale disponible pour créer un inventaire.'),
+      ));
+      return;
+    }
     String? branchId;
     if (branches.length == 1) {
       branchId = '${branches.first['id']}';
-    } else if (branches.length > 1) {
+    } else {
       branchId = await showDialog<String>(
         context: context,
-        builder: (context) => SimpleDialog(
-          backgroundColor: AppColors.pharmaSurface,
-          title:
-              const Text('Succursale', style: TextStyle(color: Colors.white)),
-          children: branches
-              .map((b) => SimpleDialogOption(
-                    onPressed: () => Navigator.pop(context, '${b['id']}'),
-                    child: Text('${b['name'] ?? b['code']}',
-                        style: const TextStyle(color: Colors.white)),
-                  ))
-              .toList(),
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Choisir la succursale'),
+          content: SizedBox(
+            width: 380,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final b in branches)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.storefront_outlined),
+                      title: Text('${b['name'] ?? b['code'] ?? 'Succursale'}',
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                      onTap: () => Navigator.pop(dialogContext, '${b['id']}'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Annuler'),
+            ),
+          ],
         ),
       );
     }
-    if (branchId == null || branchId.isEmpty) return;
+    if (branchId == null || branchId.isEmpty || !mounted) return;
     final r = await ApiClient.instance.post('/inventory/sessions', body: {
       'branchId': branchId,
       'withItems': true,
     });
     if (!mounted) return;
-    if (r.success) {
-      final id = (r.data as Map)['id'] as String;
-      await _openDetail(id);
+    if (r.success && r.data is Map) {
+      final id = r.data['id'] as String?;
+      if (id != null && id.isNotEmpty) {
+        await _openDetail(id);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Réponse invalide : session sans identifiant.'),
+        ));
+      }
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(r.error?.readableMessage ?? 'Échec'),
+          content: Text(r.error?.readableMessage ?? 'Échec de création'),
           backgroundColor: AppColors.danger));
     }
   }
 
   Future<void> _openDetail(String id) async {
+    setState(() {
+      _loadingDetail = true;
+      _detail = null;
+    });
     final r = await ApiClient.instance.get('/inventory/sessions/$id');
     if (!mounted) return;
-    if (r.success && r.data is Map) {
-      setState(() => _detail = Map<String, dynamic>.from(r.data as Map));
-    } else {
+    setState(() {
+      _loadingDetail = false;
+      if (r.success && r.data is Map) {
+        _detail = Map<String, dynamic>.from(r.data as Map);
+      } else {
+        _detail = null;
+      }
+    });
+    if (!(r.success && r.data is Map)) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(r.error?.readableMessage ?? 'Erreur'),
+          content: Text(r.error?.readableMessage ?? 'Erreur de chargement'),
           backgroundColor: AppColors.danger));
     }
   }
 
   Future<void> _setCount(Map<String, dynamic> item, double qty) async {
-    final sessionId = _detail!['id'] as String;
+    final sessionId = _detail?['id'];
+    if (sessionId == null) return;
     final r = await ApiClient.instance
         .post('/inventory/sessions/$sessionId/count', body: {
       'itemId': item['id'],
       'countedQty': qty,
     });
-    if (r.success && mounted) {
-      setState(() {
-        final items = (_detail!['items'] as List)
-            .map((e) => e is Map ? Map<String, dynamic>.from(e) : e)
-            .toList();
-        for (final it in items) {
-          if (it is Map<String, dynamic> && it['id'] == item['id']) {
-            it['counted_qty'] = qty;
-            it['gap'] = qty - (it['system_qty'] as num? ?? 0);
-          }
-        }
-        _detail = {..._detail!, 'items': items};
-      });
+    if (!mounted) return;
+    if (!r.success) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(r.error?.readableMessage ?? 'Échec du comptage'),
+        backgroundColor: AppColors.danger,
+      ));
+      return;
     }
+    setState(() {
+      final items = _asMaps(_detail!['items'])
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+      for (final it in items) {
+        if (it['id'] == item['id']) {
+          it['counted_qty'] = qty;
+          it['gap'] = qty - _asDouble(it['system_qty']);
+        }
+      }
+      _detail = {..._detail!, 'items': items};
+    });
   }
 
   Future<void> _scanCount() async {
+    if (_detail == null) return;
     final r = await scanner.BarcodeScannerSheet.show(
       context,
       title: 'Scanner un médicament à compter',
     );
-    if (r == null || _detail == null) return;
+    if (r == null || _detail == null || !mounted) return;
     final code = r.lookupCode;
-    final items = (_detail!['items'] as List)
-        .whereType<Map>()
-        .where((i) => '${i['medications']?['barcode_ean13'] ?? ''}' == code)
-        .toList();
+    final items = _asMaps(_detail!['items']).where((i) {
+      final meds = i['medications'];
+      final nested = meds is Map ? meds['barcode_ean13'] : null;
+      final direct = i['barcode_ean13'];
+      return '${nested ?? direct ?? ''}' == code;
+    }).toList();
     if (!mounted) return;
     if (items.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -147,47 +237,31 @@ class _InventoryPageState extends State<InventoryPage> {
           backgroundColor: AppColors.warning));
       return;
     }
-    await _countDialog(Map<String, dynamic>.from(items.first));
+    await _countDialog(items.first);
   }
 
   Future<void> _countDialog(Map<String, dynamic> item) async {
-    final name = (item['medication_name'] ??
-        item['medications']?['name'] ??
-        'Produit') as String;
-    final systemQty = (item['system_qty'] as num?)?.toDouble() ?? 0;
-    final counted = TextEditingController(
-        text: '${(item['counted_qty'] as num?) ?? systemQty}');
-    final ok = await showDialog<bool>(
+    final meds = item['medications'];
+    final name = '${item['medication_name'] ?? (meds is Map ? meds['name'] : null) ?? 'Produit'}';
+    final systemQty = _asDouble(item['system_qty']);
+    final counted = (item['counted_qty'] as num?)?.toDouble() ?? systemQty;
+    final raw = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.pharmaSurface,
-        title: Text(name, style: const TextStyle(color: Colors.white)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Stock système : $systemQty',
-                style: const TextStyle(color: Colors.white70)),
-            const SizedBox(height: 12),
-            TextField(
-              controller: counted,
-              keyboardType: TextInputType.number,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: 'Quantité physique'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Annuler')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Enregistrer')),
-        ],
+      builder: (_) => _InventoryCountDialog(
+        name: name,
+        systemQty: systemQty,
+        initialQty: counted,
       ),
     );
-    if (ok != true) return;
-    await _setCount(item, double.tryParse(counted.text) ?? 0);
+    if (raw == null || !mounted) return;
+    final parsed = double.tryParse(raw.trim().replaceAll(',', '.'));
+    if (parsed == null || parsed.isNaN || parsed < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Quantité invalide : saisissez un nombre positif.'),
+      ));
+      return;
+    }
+    await _setCount(item, parsed);
   }
 
   /// Validation (clôture) : montre d'abord les écarts constatés et
@@ -195,22 +269,24 @@ class _InventoryPageState extends State<InventoryPage> {
   /// appliquée au stock sans cet accord (le serveur exige en plus la
   /// permission inventory:approve).
   Future<void> _validate() async {
-    final items = (_detail!['items'] as List)
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
-    final gaps = items.where((it) => ((it['gap'] as num?) ?? 0) != 0).toList();
+    if (_detail == null || _validating) return;
+    final tokens = context.tokens;
+    final items = _asMaps(_detail!['items']);
+    final gaps = items.where((it) => _asDouble(it['gap']) != 0).toList();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.pharmaSurface,
-        title: const Text('Valider l\'inventaire ?',
-            style: TextStyle(color: Colors.white)),
-        content: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420, maxHeight: 320),
+      builder: (dialogContext) => AlertDialog(
+        scrollable: true,
+        title: const Text('Valider l\'inventaire ?'),
+        content: SizedBox(
+          width: 420,
           child: gaps.isEmpty
-              ? const Text(
-                  'Aucun écart constaté : la session sera clôturée sans correction de stock.',
-                  style: TextStyle(color: Colors.white70))
+              ? Text(
+                  'Aucun écart constaté : la session sera clôturée sans '
+                  'correction de stock.',
+                  style: tokens.bodyMedium
+                      .copyWith(color: tokens.textSecondary),
+                )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
@@ -219,38 +295,36 @@ class _InventoryPageState extends State<InventoryPage> {
                       '${gaps.length} article(s) présentent un écart. '
                       'Les corrections suivantes seront appliquées au stock '
                       '(mouvements inventaire +/−) :',
-                      style:
-                          const TextStyle(color: Colors.white70, fontSize: 13),
+                      style: tokens.bodyMedium
+                          .copyWith(color: tokens.textSecondary),
                     ),
                     const SizedBox(height: 10),
-                    Expanded(
-                      child: ListView(
-                        children: [
-                          for (final it in gaps.take(50))
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Text(
-                                '${it['medication_name'] ?? 'Produit'} — '
-                                'système ${it['system_qty']} → physique '
-                                '${it['counted_qty'] ?? 0} '
-                                '(${((it['gap'] as num?) ?? 0) > 0 ? '+' : ''}${it['gap']})',
-                                style: const TextStyle(
-                                    color: Colors.white, fontSize: 12),
-                              ),
-                            ),
-                        ],
+                    for (final it in gaps.take(50))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '${it['medication_name'] ?? 'Produit'} — '
+                          'système ${_fmtNum(it['system_qty'])} → physique '
+                          '${_fmtNum(it['counted_qty'])} '
+                          '(${_asDouble(it['gap']) > 0 ? '+' : ''}${_fmtNum(it['gap'])})',
+                          style: tokens.bodySmall
+                              .copyWith(color: tokens.textPrimary),
+                        ),
                       ),
-                    ),
+                    if (gaps.length > 50)
+                      Text('… et ${gaps.length - 50} autre(s)',
+                          style: tokens.bodySmall
+                              .copyWith(color: tokens.textSecondary)),
                   ],
                 ),
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context, false),
+              onPressed: () => Navigator.pop(dialogContext, false),
               child: const Text('Annuler')),
           FilledButton(
               style: FilledButton.styleFrom(backgroundColor: AppColors.emerald),
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: () => Navigator.pop(dialogContext, true),
               child:
                   Text(gaps.isEmpty ? 'Clôturer' : 'Confirmer et appliquer')),
         ],
@@ -258,12 +332,16 @@ class _InventoryPageState extends State<InventoryPage> {
     );
     if (ok != true || !mounted) return;
     final sessionId = _detail!['id'] as String;
+    setState(() => _validating = true);
     final r = await ApiClient.instance
         .post('/inventory/sessions/$sessionId/close', body: {});
     if (!mounted) return;
+    setState(() => _validating = false);
+    final data = r.data;
+    final corrections = data is Map ? data['corrections'] : null;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(r.success
-          ? 'Inventaire validé · corrections : ${r.data?['corrections']}'
+          ? 'Inventaire validé · corrections : ${corrections ?? 0}'
           : (r.error?.readableMessage ?? 'Échec de validation')),
       backgroundColor: r.success ? AppColors.success : AppColors.danger,
     ));
@@ -274,8 +352,9 @@ class _InventoryPageState extends State<InventoryPage> {
   }
 
   Future<void> _exportPdf() async {
-    final d = _detail!;
-    final items = (d['items'] as List).whereType<Map>().toList();
+    final d = _detail;
+    if (d == null) return;
+    final items = _asMaps(d['items']);
     final pdf = pw.Document();
     pdf.addPage(pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
@@ -283,7 +362,7 @@ class _InventoryPageState extends State<InventoryPage> {
         pw.Text('INVENTAIRE PHYSIQUE — ${d['branch_name'] ?? ''}',
             style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold)),
         pw.Text('Session ${d['id']} · ${d['started_at']} · ${d['status']}',
-            style: pw.TextStyle(fontSize: 10)),
+            style: const pw.TextStyle(fontSize: 10)),
         pw.SizedBox(height: 10),
         pw.TableHelper.fromTextArray(
           headers: ['Médicament', 'Lot', 'Système', 'Physique', 'Écart'],
@@ -293,7 +372,7 @@ class _InventoryPageState extends State<InventoryPage> {
                     '${i['lot_number'] ?? '-'}',
                     '${i['system_qty'] ?? 0}',
                     '${i['counted_qty'] ?? 0}',
-                    (((i['gap'] as num?) ?? 0) > 0)
+                    (_asDouble(i['gap']) > 0)
                         ? '+${i['gap']}'
                         : '${i['gap'] ?? 0}',
                   ])
@@ -303,12 +382,37 @@ class _InventoryPageState extends State<InventoryPage> {
         ),
       ],
     ));
-    await Printing.layoutPdf(onLayout: (_) => pdf.save());
+    try {
+      await Printing.layoutPdf(onLayout: (_) => pdf.save());
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Export PDF impossible sur cet appareil.'),
+      ));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_detail != null) return _buildDetail();
+    final tokens = context.tokens;
+    if (_loadingDetail) {
+      return Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: 'Retour',
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: () => setState(() {
+              _loadingDetail = false;
+              _detail = null;
+            }),
+          ),
+          title: const Text('Inventaire'),
+        ),
+        body: const AppLoadingState(message: 'Chargement de l\'inventaire…'),
+      );
+    }
+    if (_detail != null) return _buildDetail(tokens);
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
@@ -317,66 +421,133 @@ class _InventoryPageState extends State<InventoryPage> {
         actions: [
           IconButton(
               tooltip: 'Nouvelle session',
-              icon: const Icon(Icons.add_circle_outline_rounded,
-                  color: Color(0xFFE9C873)),
+              icon: Icon(Icons.add_circle_outline_rounded,
+                  color: tokens.goldText),
               onPressed: _newSession),
-          IconButton(icon: const Icon(Icons.refresh_rounded), onPressed: _load),
+          IconButton(
+              tooltip: 'Actualiser',
+              icon: Icon(Icons.refresh_rounded, color: tokens.goldText),
+              onPressed: _loading ? null : _load),
         ],
       ),
       body: _loading
-          ? const Center(
-              child: CircularProgressIndicator(color: Color(0xFFE9C873)))
+          ? const AppLoadingState(message: 'Chargement des inventaires…')
           : _error != null
-              ? Center(
-                  child: Text(_error!,
-                      style: const TextStyle(color: AppColors.textMuted)))
+              ? AppEmptyState(
+                  title: 'Impossible de charger les inventaires',
+                  message: _error,
+                  icon: Icons.cloud_off_rounded,
+                  action: _load,
+                  actionText: 'Réessayer',
+                )
               : _sessions.isEmpty
-                  ? const Center(
-                      child: Text('Aucun inventaire. Démarrez une session.',
-                          style: TextStyle(color: AppColors.textMuted)))
-                  : ListView.builder(
-                      padding: const EdgeInsets.all(12),
-                      itemCount: _sessions.length,
-                      itemBuilder: (context, i) {
-                        final s = _sessions[i] as Map;
-                        return Card(
-                          color: AppColors.pharmaSurface,
-                          child: ListTile(
-                            title: Text(
-                                '${s['branches']?['name'] ?? ''} · ${s['status']}',
-                                style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700)),
-                            subtitle: Text('${s['started_at'] ?? ''}',
-                                style: const TextStyle(
-                                    color: Colors.white60, fontSize: 12)),
-                            trailing: const Icon(Icons.chevron_right_rounded,
-                                color: Color(0xFFE9C873)),
-                            onTap: () => _openDetail(s['id'] as String),
-                          ),
-                        );
-                      },
+                  ? AppEmptyState(
+                      title: 'Aucun inventaire',
+                      message: 'Démarrez une première session de comptage.',
+                      icon: Icons.fact_check_outlined,
+                      action: _newSession,
+                      actionText: 'Nouvelle session',
+                    )
+                  : RefreshIndicator(
+                      onRefresh: _load,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: _sessions.length,
+                        itemBuilder: (context, i) {
+                          final s = _sessions[i];
+                          final branches = s['branches'];
+                          final branchName = branches is Map
+                              ? '${branches['name'] ?? 'Succursale'}'
+                              : '${s['branch_name'] ?? 'Succursale'}';
+                          final status = '${s['status'] ?? ''}';
+                          final isOpen = status == 'open';
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: GlassCard(
+                              padding: const EdgeInsets.all(14),
+                              onTap: () => _openDetail('${s['id']}'),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 40,
+                                    height: 40,
+                                    decoration: BoxDecoration(
+                                      color: (isOpen
+                                              ? tokens.goldText
+                                              : tokens.successText)
+                                          .withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Icon(
+                                      Icons.fact_check_outlined,
+                                      color: isOpen
+                                          ? tokens.goldText
+                                          : tokens.successText,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          branchName,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: tokens.titleSmall.copyWith(
+                                              color: tokens.textPrimary),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          _fmtDate(s['started_at']),
+                                          style: tokens.bodySmall.copyWith(
+                                              color: tokens.textSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  _StatusChip(
+                                    label: _statusLabel(s['status']),
+                                    color: isOpen
+                                        ? tokens.goldText
+                                        : tokens.successText,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(Icons.chevron_right_rounded,
+                                      color: tokens.goldText),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     ),
     );
   }
 
-  Widget _buildDetail() {
-    final items = (_detail!['items'] as List)
-        .map((e) => Map<String, dynamic>.from(e as Map))
-        .toList();
-    final open = _detail!['status'] == 'open';
+  Widget _buildDetail(PharmaTokensHelper tokens) {
+    final detail = _detail!;
+    final items = _asMaps(detail['items']);
+    final open = detail['status'] == 'open';
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         leading: IconButton(
+            tooltip: 'Retour à la liste',
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => setState(() => _detail = null)),
-        title: Text('Inventaire · ${_detail!['branch_name'] ?? ''}'),
+        title: Text(
+          'Inventaire · ${detail['branch_name'] ?? ''}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           IconButton(
               tooltip: 'Scanner pour compter',
-              icon: const Icon(Icons.qr_code_scanner_rounded,
-                  color: Color(0xFFE9C873)),
+              icon: Icon(Icons.qr_code_scanner_rounded,
+                  color: tokens.goldText),
               onPressed: open ? _scanCount : null),
           IconButton(
               tooltip: 'Export PDF',
@@ -385,49 +556,262 @@ class _InventoryPageState extends State<InventoryPage> {
           if (open)
             IconButton(
               tooltip: 'Valider les ajustements',
-              icon: const Icon(Icons.check_circle_outline_rounded,
-                  color: Color(0xFF43D97C)),
-              onPressed: _validate,
+              icon: Icon(Icons.check_circle_outline_rounded,
+                  color: tokens.successText),
+              onPressed: _validating ? null : _validate,
             ),
         ],
       ),
       body: items.isEmpty
-          ? const Center(
-              child: Text('Aucun article (stock vide)',
-                  style: TextStyle(color: AppColors.textMuted)))
-          : ListView.builder(
-              padding: const EdgeInsets.all(12),
-              itemCount: items.length,
-              itemBuilder: (context, i) {
-                final it = items[i];
-                final gap = (it['gap'] as num?) ?? 0;
-                final gapColor = gap == 0
-                    ? Colors.white70
-                    : gap > 0
-                        ? const Color(0xFF43D97C)
-                        : AppColors.danger;
-                return Card(
-                  color: AppColors.pharmaSurface,
-                  child: ListTile(
-                    title: Text('${it['medication_name'] ?? 'Produit'}',
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 14)),
-                    subtitle: Text(
-                        'Système : ${it['system_qty']} · Physique : ${it['counted_qty']}',
-                        style: const TextStyle(
-                            color: Colors.white60, fontSize: 12)),
-                    trailing: Text(
-                      gap > 0 ? '+$gap' : '$gap',
-                      style: TextStyle(
-                          color: gapColor,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 16),
+          ? const AppEmptyState(
+              title: 'Aucun article',
+              message: 'Le stock de cette succursale est vide.',
+              icon: Icons.inventory_2_outlined,
+            )
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                  child: _buildGapSummary(items),
+                ),
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: () => _openDetail('${detail['id']}'),
+                    child: ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                      itemCount: items.length,
+                      itemBuilder: (context, i) => _buildItemCard(
+                        items[i],
+                        open: open,
+                      ),
                     ),
-                    onTap: open ? () => _countDialog(it) : null,
                   ),
-                );
-              },
+                ),
+              ],
             ),
+    );
+  }
+
+  Widget _buildGapSummary(List<Map<String, dynamic>> items) {
+    final tokens = context.tokens;
+    var systemTotal = 0.0;
+    var countedTotal = 0.0;
+    var gapCount = 0;
+    for (final it in items) {
+      systemTotal += _asDouble(it['system_qty']);
+      countedTotal += _asDouble(it['counted_qty']);
+      if (_asDouble(it['gap']) != 0) gapCount++;
+    }
+    final gap = countedTotal - systemTotal;
+    final pills = <(String, String, Color)>[
+      ('Articles', '${items.length}', tokens.textPrimary),
+      ('Stock système', _fmtNum(systemTotal), tokens.textPrimary),
+      ('Stock physique', _fmtNum(countedTotal), tokens.textPrimary),
+      ('Écart total', '${gap > 0 ? '+' : ''}${_fmtNum(gap)}',
+          gap == 0 ? tokens.textSecondary : (gap > 0 ? tokens.successText : tokens.dangerText)),
+      ('Lignes en écart', '$gapCount', tokens.textPrimary),
+    ];
+    return GlassCard(
+      padding: const EdgeInsets.all(12),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 8,
+        children: [
+          for (final (label, value, color) in pills)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(label,
+                    style: tokens.bodySmall
+                        .copyWith(color: tokens.textSecondary)),
+                Text(value,
+                    style: tokens.titleSmall
+                        .copyWith(color: color, fontWeight: FontWeight.w800)),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildItemCard(Map<String, dynamic> it, {required bool open}) {
+    final tokens = context.tokens;
+    final gap = _asDouble(it['gap']);
+    final gapColor = gap == 0
+        ? tokens.textSecondary
+        : gap > 0
+            ? tokens.successText
+            : tokens.dangerText;
+    final name = '${it['medication_name'] ?? 'Produit'}';
+    final lot = it['lot_number'];
+    final expiry = it['expiry_date'];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: GlassCard(
+        padding: const EdgeInsets.all(12),
+        onTap: open ? () => _countDialog(it) : null,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: tokens.bodyMedium.copyWith(
+                      color: tokens.textPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Système : ${_fmtNum(it['system_qty'])} · Physique : ${_fmtNum(it['counted_qty'])}',
+                    style:
+                        tokens.bodySmall.copyWith(color: tokens.textSecondary),
+                  ),
+                  if (lot != null || expiry != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'Lot ${lot ?? '—'} · Péremption ${expiry == null ? '—' : _fmtDate(expiry)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: tokens.bodySmall
+                          .copyWith(color: tokens.textSecondary),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: gapColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: gapColor.withValues(alpha: 0.5)),
+              ),
+              child: Text(
+                gap > 0 ? '+${_fmtNum(gap)}' : _fmtNum(gap),
+                style: TextStyle(
+                    color: gapColor,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14),
+              ),
+            ),
+            if (open) ...[
+              const SizedBox(width: 4),
+              Icon(Icons.edit_outlined, size: 18, color: tokens.goldText),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InventoryCountDialog extends StatefulWidget {
+  const _InventoryCountDialog({
+    required this.name,
+    required this.systemQty,
+    required this.initialQty,
+  });
+
+  final String name;
+  final double systemQty;
+  final double initialQty;
+
+  @override
+  State<_InventoryCountDialog> createState() => _InventoryCountDialogState();
+}
+
+class _InventoryCountDialogState extends State<_InventoryCountDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(
+      text: _InventoryPageState._fmtNum(widget.initialQty),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.tokens;
+    return AlertDialog(
+      title: Text(
+        widget.name,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      content: SizedBox(
+        width: 360,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Stock système : ${_InventoryPageState._fmtNum(widget.systemQty)}',
+                style: tokens.bodyMedium.copyWith(color: tokens.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _controller,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Quantité physique',
+                ),
+                onSubmitted: (_) => Navigator.pop(context, _controller.text),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Annuler'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('Enregistrer'),
+        ),
+      ],
+    );
+  }
+}
+
+class _StatusChip extends StatelessWidget {
+  const _StatusChip({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.5)),
+      ),
+      child: Text(label,
+          style: TextStyle(
+              color: color, fontSize: 12, fontWeight: FontWeight.w700)),
     );
   }
 }

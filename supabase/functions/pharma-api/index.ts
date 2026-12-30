@@ -4225,28 +4225,7 @@ Deno.serve(async (req) => {
      STOCK ALERTS
      =========================================================== */
   if (path === "stock/alerts") {
-    // Champs photo additifs (Session 3) pour les vignettes du dashboard :
-    // repli progressif si `image_status` n'existe pas encore (pré-migration)
-    // ou si `photo_url` manque, afin que /stock/alerts réponde toujours.
-    let meds: any[] | null = null;
-    const withPhoto = await sb.from("medications")
-      .select("id, name, reorder_level, min_stock, photo_url, image_status")
-      .eq("pharmacy_id", pid).eq("status", "available");
-    if (!withPhoto.error && Array.isArray(withPhoto.data)) {
-      meds = withPhoto.data;
-    } else {
-      const legacyPhoto = await sb.from("medications")
-        .select("id, name, reorder_level, min_stock, photo_url")
-        .eq("pharmacy_id", pid).eq("status", "available");
-      if (!legacyPhoto.error && Array.isArray(legacyPhoto.data)) {
-        meds = legacyPhoto.data;
-      } else {
-        const legacy = await sb.from("medications")
-          .select("id, name, reorder_level, min_stock")
-          .eq("pharmacy_id", pid).eq("status", "available");
-        meds = (legacy.data ?? []) as any[];
-      }
-    }
+    const { data: meds } = await sb.from("medications").select("id, name, reorder_level, min_stock").eq("pharmacy_id", pid).eq("status", "available");
     const { data: balances } = await sb.from("stock_balances").select("medication_id, quantity").eq("pharmacy_id", pid);
     const alerts = (meds ?? [])
       .map((m: any) => {
