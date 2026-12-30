@@ -635,3 +635,41 @@ Couverture des tests Session 3 :
 4. Après validation staging : sauvegarde production confirmée + GO explicite Production avant migration/déploiement ; construire l'artefact web et suivre la CI/PR.
 5. **Réconcilier le patch POS avec Session 2** (branche `feat/session3-pos-photos-suspend` ou fichier `session3-pos-photos-suspend.patch`) : appliquer sur le `pos_page.dart` de Session 2 une fois stabilisé, résoudre l'unification `_cart.total` → `_cart.totals.total`, relancer `test/pos_photo_held_test.dart` et la suite complète, puis fermer le worktree temporaire.
 6. **Vérifier en staging les photos Stock/POS** : appliquer la migration, vérifier qu'une ligne `needs_review`/`missing` conserve le visuel neutre et qu'une ligne `verified` affiche la photo dans catalogue, stock et POS (dont reprise depuis une vente suspendue).
+
+---
+
+## 12. MISE À JOUR FINALE — 30/12/2026 (commit `7f78d3c` + captures)
+
+> Cette section remplace les statuts partiels précédents (notamment §8 à §10) pour l'état réel au 30/12/2026.
+
+### 12.1 Corrections livrées dans `7f78d3c`
+- **UI/UX hors POS** :
+  - `reorder_page.dart` réécrit : filtres réels (fournisseur, priorité, plage de coût + effacement), onglets Plan / Insights / Historique (`/ai/reorder-plan`, `/ai/insights`, `/purchases/orders`), détail complet, édition de quantité bornée, ignorant local avec annulation, préparation de commande, cartes < 600 px et tableau `AppDataTable` ≥ 600 px, KPI responsives, états standardisés, tokens de thème.
+  - `inventory_page.dart` réécrit : sessions, détail, résumé des écarts, comptage, scan, validation explicite avec permission `inventory:approve`, export PDF, dialogues scrollables, tokens clair/sombre.
+  - `ai_page_v2.dart` réécrit : normalisation des réponses IA, insights responsive borné, comptage urgents, chat avec états d'erreur/réessai/vide, suggestions rapides, composer `SafeArea`, tokens clair/sombre.
+  - `whatsapp_chat_page.dart` : placeholders « à implémenter » remplacés par des messages explicites, actions non prises en charge retirées, états standardisés et horodatage thémé.
+- **Backend / coordination Session 2** : le hunk Session 3 `/stock/alerts` non approuvé a été retiré de `supabase/functions/pharma-api/index.ts` (fichier désormais **identique à `origin/main`**) ; le patch isolé est conservé dans `supabase/scripts/session3/index_stock_alerts_proposed_patch.diff` pour soumission ultérieure.
+- **Rollback** : ordre corrigé dans `catalog_images_rollback.sql` (suppression des tables `catalog_image_runs` / `catalog_image_history` avant `fn_catalog_image_pharmacy_id()`, leurs policies référençant la fonction).
+- **Tests** : `frontend/test/session3_pages_ui_test.dart` ajouté (6 résolutions × thèmes clair/sombre + scénarios fonctionnels).
+
+### 12.2 Preuves locales réellement exécutées
+| Vérification | Résultat | Détail |
+|---|---|---|
+| `deno check supabase/functions/pharma-api/index.ts` | **OK (exit 0)** | Après retrait du hunk non approuvé |
+| `deno test --allow-read supabase/tests/session3/catalog_images_test.ts` | **12 passed / 0 failed** | Tests SQL/contrats catalogue |
+| `flutter analyze` (global) | **0 erreur, 0 warning**, 399 infos | Aucun diagnostic dans les 4 pages modifiées ni dans le nouveau test |
+| `flutter test test/session3_pages_ui_test.dart` | **7/7 passés** | 6 résolutions × 2 thèmes + interactions |
+| `flutter test` (suite complète) | **444 passés, 9 ignorés, 11 échecs historiques** | +7 vs baseline 437 ; mêmes 11 échecs historiques (`calculations_edge_test`, `sales_phase4_capture_test`, `widget_test`) |
+| `flutter build web` | **OK** | `build/web/main.dart.js` produit |
+| PostgreSQL 18.6 local isolé (`/tmp/pharma_s3_pg`, base `s3test`) | **OK** | Migration appliquée 2× (idempotence), backfill (`needs_review`=2, `missing`=3), contraintes, isolation multi-tenant, RPC/vue/trigger, refus anon/écritures directes, puis rollback vérifié : colonnes image supprimées, `amm_number` conservé, 5 médicaments intacts, objets supprimés |
+
+### 12.3 Captures avant/après
+- Dossier existant `captures_session3_photos/` : 17 captures catalogue / stock / dashboard / recherche (avant/après, clair/sombre, desktop/mobile).
+- Nouveau dossier `captures_session3_ui/` : **48 captures** `before_*` / `after_*` pour Reorder, Inventory, AI et WhatsApp, aux résolutions desktop 1280×800, tablette 768×1024, smartphone 390×844, thèmes clair et sombre. `before_*` rendu depuis `4c23277`, `after_*` depuis `7f78d3c`.
+
+### 12.4 Blocages toujours actifs
+- **Staging Supabase `fsonhwzqkxbpltbwkgvz` / Production `lwepnnecnrqdzadesyqo`** : aucun accès Supabase (MCP OAuth HS, aucun credential local, CLI absent) → migration non appliquée, tests RLS réels et staging non exécutés, aucune sauvegarde/restauration exécutée sur ces environnements.
+- **Photos médicaments** : aucune photo réelle vérifiée (`0`), aucune statistique réelle mesurable ; socle code/migration prêt.
+- **Session 2** : aucun accord explicite obtenu pour `pharma-api/index.ts` ; hunk retiré, patch isolé en attente.
+- **GitHub** : compte `auto-dyali` en lecture seule (`push:false`) sur `pharma-plus/pharma-plus.github.io` ; CI distante non verte/inexistante sur ce commit.
+- **Production** : strictement non déployée (aucune des conditions de GO production n'est réunie).
