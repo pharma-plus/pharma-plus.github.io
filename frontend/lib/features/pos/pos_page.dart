@@ -1133,10 +1133,14 @@ class _PosPageState extends State<PosPage> {
                   quantity: l.quantity,
                   unitPrice: l.unitPrice,
                   tvaRate: l.tvaRate,
+                  discountPercent: l.discountPercent,
                 ))
             .toList();
         final gdp = _cart.globalDiscountPercent;
-        final discountAmount = _totals.discount;
+        // Remise globale BRUTE (pas _totals.discount qui peut inclure les
+        // remises de ligne : le ticket les applique lui-même via le moteur
+        // central — aucune double déduction). (règle TTC 19/11/2026, 45d2131)
+        final discountAmount = _cart.globalDiscountFixed;
         final pharmacyName = _branchName();
         final saleNumber = (result.data is Map)
             ? '${(result.data as Map)['number'] ?? ''}'
